@@ -1,0 +1,26 @@
+[package]
+name = "musicmeta_core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "musicmeta_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+walkdir = "2.5"
+urlencoding = "2.1"
+lazy_static = "1.4"
+reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls", "blocking"] }
+tokio = { version = "1.0", features = ["full"] }
+lofty = "0.21"
+symphonia = { version = "0.6", features = ["all"] }
+symphonia-opus = "0.1"
+rusty-chromaprint = "0.3"
+base64 = "0.22"
+log = "0.4"
+
+[dev-dependencies]
+tempfile = "3.10"

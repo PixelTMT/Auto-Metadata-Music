@@ -1,0 +1,172 @@
+import 'dart:ffi' as ffi;
+import 'dart:convert';
+import 'dart:io';
+import 'package:ffi/ffi.dart' as pkg_ffi;
+
+// FFI signatures
+typedef ScanDirC = ffi.Pointer<pkg_ffi.Utf8> Function(ffi.Pointer<pkg_ffi.Utf8>, ffi.Bool);
+typedef ScanDirDart = ffi.Pointer<pkg_ffi.Utf8> Function(ffi.Pointer<pkg_ffi.Utf8>, bool);
+
+typedef ProcessFileC = ffi.Pointer<pkg_ffi.Utf8> Function(
+    ffi.Pointer<pkg_ffi.Utf8>,
+    ffi.Pointer<pkg_ffi.Utf8>,
+    ffi.Pointer<pkg_ffi.Utf8>,
+    ffi.Pointer<pkg_ffi.Utf8>,
+    ffi.Pointer<pkg_ffi.Utf8>,
+    ffi.Pointer<pkg_ffi.Utf8>,
+);
+typedef ProcessFileDart = ffi.Pointer<pkg_ffi.Utf8> Function(
+    ffi.Pointer<pkg_ffi.Utf8>,
+    ffi.Pointer<pkg_ffi.Utf8>,
+    ffi.Pointer<pkg_ffi.Utf8>,
+    ffi.Pointer<pkg_ffi.Utf8>,
+    ffi.Pointer<pkg_ffi.Utf8>,
+    ffi.Pointer<pkg_ffi.Utf8>,
+);
+
+typedef ApplyProposalC = ffi.Pointer<pkg_ffi.Utf8> Function(
+    ffi.Pointer<pkg_ffi.Utf8>,
+    ffi.Pointer<pkg_ffi.Utf8>,
+    ffi.Pointer<pkg_ffi.Utf8>,
+    ffi.Bool,
+    ffi.Pointer<pkg_ffi.Utf8>,
+);
+typedef ApplyProposalDart = ffi.Pointer<pkg_ffi.Utf8> Function(
+    ffi.Pointer<pkg_ffi.Utf8>,
+    ffi.Pointer<pkg_ffi.Utf8>,
+    ffi.Pointer<pkg_ffi.Utf8>,
+    bool,
+    ffi.Pointer<pkg_ffi.Utf8>,
+);
+
+typedef CheckRepairC = ffi.Bool Function(ffi.Pointer<pkg_ffi.Utf8>);
+typedef CheckRepairDart = bool Function(ffi.Pointer<pkg_ffi.Utf8>);
+
+typedef RepairFileC = ffi.Bool Function(ffi.Pointer<pkg_ffi.Utf8>);
+typedef RepairFileDart = bool Function(ffi.Pointer<pkg_ffi.Utf8>);
+
+typedef FreeStringC = ffi.Void Function(ffi.Pointer<pkg_ffi.Utf8>);
+typedef FreeStringDart = void Function(ffi.Pointer<pkg_ffi.Utf8>);
+
+class MusicMetaBridge {
+  late final ffi.DynamicLibrary _dylib;
+  late final ScanDirDart _scanDir;
+  late final ProcessFileDart _processFile;
+  late final ApplyProposalDart _applyProposal;
+  late final CheckRepairDart _checkRepair;
+  late final RepairFileDart _repairFile;
+  late final FreeStringDart _freeString;
+
+  MusicMetaBridge() {
+    if (Platform.isAndroid) {
+      _dylib = ffi.DynamicLibrary.open("libmusicmeta_core.so");
+    } else if (Platform.isWindows) {
+      _dylib = ffi.DynamicLibrary.open("musicmeta_core.dll");
+    } else if (Platform.isLinux) {
+      _dylib = ffi.DynamicLibrary.open("libmusicmeta_core.so");
+    } else if (Platform.isMacOS) {
+      _dylib = ffi.DynamicLibrary.open("libmusicmeta_core.dylib");
+    } else {
+      throw UnsupportedError("Platform not supported");
+    }
+
+    _scanDir = _dylib.lookupFunction<ScanDirC, ScanDirDart>("musicmeta_scan_dir");
+    _processFile = _dylib.lookupFunction<ProcessFileC, ProcessFileDart>("musicmeta_process_file");
+    _applyProposal = _dylib.lookupFunction<ApplyProposalC, ApplyProposalDart>("musicmeta_apply_proposal");
+    _checkRepair = _dylib.lookupFunction<CheckRepairC, CheckRepairDart>("musicmeta_check_repair");
+    _repairFile = _dylib.lookupFunction<RepairFileC, RepairFileDart>("musicmeta_repair_file");
+    _freeString = _dylib.lookupFunction<FreeStringC, FreeStringDart>("musicmeta_free_string");
+  }
+
+  String _ptrToString(ffi.Pointer<pkg_ffi.Utf8> ptr) {
+    if (ptr == ffi.nullptr) return "";
+    final str = ptr.toDartString();
+    _freeString(ptr);
+    return str;
+  }
+
+  Map<String, dynamic> scanDir(String dir, bool skipTagged) {
+    final cDir = dir.toNativeUtf8();
+    final ptr = _scanDir(cDir, skipTagged);
+    pkg_ffi.malloc.free(cDir);
+    final jsonStr = _ptrToString(ptr);
+    try {
+      return jsonDecode(jsonStr);
+    } catch (e) {
+      return {"error": e.toString(), "files": []};
+    }
+  }
+
+  Map<String, dynamic> processFile(
+    String path,
+    String root,
+    String cachePath,
+    String appKey,
+    String? userKey,
+    String? userAgent,
+  ) {
+    final cPath = path.toNativeUtf8();
+    final cRoot = root.toNativeUtf8();
+    final cCache = cachePath.toNativeUtf8();
+    final cAppKey = appKey.toNativeUtf8();
+    final cUserKey = userKey != null ? userKey.toNativeUtf8() : ffi.nullptr.cast<pkg_ffi.Utf8>();
+    final cUa = userAgent != null ? userAgent.toNativeUtf8() : ffi.nullptr.cast<pkg_ffi.Utf8>();
+
+    final ptr = _processFile(cPath, cRoot, cCache, cAppKey, cUserKey, cUa);
+
+    pkg_ffi.malloc.free(cPath);
+    pkg_ffi.malloc.free(cRoot);
+    pkg_ffi.malloc.free(cCache);
+    pkg_ffi.malloc.free(cAppKey);
+    if (userKey != null) pkg_ffi.malloc.free(cUserKey);
+    if (userAgent != null) pkg_ffi.malloc.free(cUa);
+
+    final jsonStr = _ptrToString(ptr);
+    try {
+      return jsonDecode(jsonStr);
+    } catch (e) {
+      return {"error": e.toString()};
+    }
+  }
+
+  Map<String, dynamic> applyProposal(
+    String path,
+    Map<String, dynamic> proposedFields,
+    String? releaseId,
+    bool noCover,
+    String? userAgent,
+  ) {
+    final cPath = path.toNativeUtf8();
+    final cProp = jsonEncode(proposedFields).toNativeUtf8();
+    final cRel = releaseId != null ? releaseId.toNativeUtf8() : ffi.nullptr.cast<pkg_ffi.Utf8>();
+    final cUa = userAgent != null ? userAgent.toNativeUtf8() : ffi.nullptr.cast<pkg_ffi.Utf8>();
+
+    final ptr = _applyProposal(cPath, cProp, cRel, noCover, cUa);
+
+    pkg_ffi.malloc.free(cPath);
+    pkg_ffi.malloc.free(cProp);
+    if (releaseId != null) pkg_ffi.malloc.free(cRel);
+    if (userAgent != null) pkg_ffi.malloc.free(cUa);
+
+    final jsonStr = _ptrToString(ptr);
+    try {
+      return jsonDecode(jsonStr);
+    } catch (e) {
+      return {"success": false, "error": e.toString()};
+    }
+  }
+
+  bool checkRepair(String path) {
+    final cPath = path.toNativeUtf8();
+    final res = _checkRepair(cPath);
+    pkg_ffi.malloc.free(cPath);
+    return res;
+  }
+
+  bool repairFile(String path) {
+    final cPath = path.toNativeUtf8();
+    final res = _repairFile(cPath);
+    pkg_ffi.malloc.free(cPath);
+    return res;
+  }
+}

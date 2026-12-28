@@ -1,0 +1,298 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/material.dart';
+import '../ffi/musicmeta_bridge.dart';
+
+class FileDetailScreen extends StatefulWidget {
+  final String filePath;
+  final String rootPath;
+  final String cachePath;
+  final String appKey;
+  final String? userKey;
+  final String? userAgent;
+
+  const FileDetailScreen({
+    super.key,
+    required this.filePath,
+    required this.rootPath,
+    required this.cachePath,
+    required this.appKey,
+    this.userKey,
+    this.userAgent,
+  });
+
+  @override
+  State<FileDetailScreen> createState() => _FileDetailScreenState();
+}
+
+class _FileDetailScreenState extends State<FileDetailScreen> {
+  bool _isLoading = true;
+  bool _isApplying = false;
+  Map<String, dynamic>? _proposal;
+  String _errorMessage = "";
+  bool _noCover = false;
+  bool _needsRepair = false;
+  late MusicMetaBridge _bridge;
+
+  @override
+  void initState() {
+    super.initState();
+    _bridge = MusicMetaBridge();
+    _checkAndProcess();
+  }
+
+  Future<void> _checkAndProcess() async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = "";
+    });
+
+    try {
+      final repairNeeded = await Future.microtask(() => _bridge.checkRepair(widget.filePath));
+      setState(() {
+        _needsRepair = repairNeeded;
+      });
+
+      final res = await Future.microtask(() => _bridge.processFile(
+            widget.filePath,
+            widget.rootPath,
+            widget.cachePath,
+            widget.appKey,
+            widget.userKey,
+            widget.userAgent,
+          ));
+
+      setState(() {
+        _isLoading = false;
+        if (res == null) {
+          _errorMessage = "Received null response from processing engine.";
+        } else if (res.containsKey("error") && res["error"] != null) {
+          _errorMessage = res["error"].toString();
+        } else {
+          _proposal = res;
+        }
+      });
+    } catch (e, stack) {
+      setState(() {
+        _isLoading = false;
+        _errorMessage = "Exception: $e\n$stack";
+      });
+    }
+  }
+
+  Future<void> _repairFile() async {
+    setState(() => _isLoading = true);
+    try {
+      final ok = await Future.microtask(() => _bridge.repairFile(widget.filePath));
+      if (ok) {
+        _checkAndProcess();
+      } else {
+        setState(() {
+          _isLoading = false;
+          _errorMessage = "Failed to repair file.";
+        });
+      }
+    } catch (e) {
+      setState(() {
+        _isLoading = false;
+        _errorMessage = "Repair exception: $e";
+      });
+    }
+  }
+
+  Future<void> _applyTags() async {
+    if (_proposal == null) return;
+    setState(() => _isApplying = true);
+
+    try {
+      final proposedFields = _proposal!["proposed"] ?? {};
+      final releaseId = _proposal!["release_id"]?.toString();
+
+      final res = await Future.microtask(() => _bridge.applyProposal(
+            widget.filePath,
+            proposedFields,
+            releaseId,
+            _noCover,
+            widget.userAgent,
+          ));
+
+      setState(() => _isApplying = false);
+
+      if (res != null && res["success"] == true) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Tags and cover art applied successfully!')),
+        );
+        Navigator.pop(context, true);
+      } else {
+        setState(() {
+          _errorMessage = res?["error"]?.toString() ?? "Failed to apply tags.";
+        });
+      }
+    } catch (e) {
+      setState(() {
+        _isApplying = false;
+        _errorMessage = "Apply exception: $e";
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final filename = widget.filePath.split(Platform.pathSeparator).last;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(filename, maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+      body: _isLoading
+          ? const Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  CircularProgressIndicator(),
+                  SizedBox(height: 16),
+                  Text('Analyzing audio fingerprint & querying MusicBrainz...'),
+                ],
+              ),
+            )
+          : _errorMessage.isNotEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24.0),
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        const Icon(Icons.error_outline, color: Colors.red, size: 48),
+                        const SizedBox(height: 12),
+                        const Text('Could not process this file:', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                        const SizedBox(height: 8),
+                        SelectableText(_errorMessage, textAlign: TextAlign.center, style: const TextStyle(color: Colors.redAccent)),
+                        const SizedBox(height: 20),
+                        ElevatedButton.icon(
+                          onPressed: _checkAndProcess,
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Retry'),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : ListView(
+                  padding: const EdgeInsets.all(16.0),
+                  children: [
+                    if (_needsRepair) ...[
+                      Card(
+                        color: Colors.orange.shade900,
+                        child: Padding(
+                          padding: const EdgeInsets.all(12.0),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Stray ID3 Header Detected', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                              const SizedBox(height: 4),
+                              const Text('This MP4/M4A file has an accidental ID3 header prepended. Repairing restores the file byte-exact.'),
+                              const SizedBox(height: 8),
+                              ElevatedButton(
+                                style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+                                onPressed: _repairFile,
+                                child: const Text('Repair File Now'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                    Row(
+                      children: [
+                        const Text('Confidence: ', style: TextStyle(fontWeight: FontWeight.bold)),
+                        Chip(
+                          label: Text((_proposal?["confidence"] ?? "none").toString().toUpperCase()),
+                          backgroundColor: _proposal?["confidence"] == "high"
+                              ? Colors.green.shade800
+                              : _proposal?["confidence"] == "medium"
+                                  ? Colors.amber.shade800
+                                  : Colors.red.shade800,
+                        ),
+                        const SizedBox(width: 8),
+                        Text('Source: ${_proposal?["source"] ?? "unknown"}', style: const TextStyle(color: Colors.grey)),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    const Text('Proposed Metadata Tags', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 8),
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(12.0),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            ...(((_proposal?["proposed"] as Map<String, dynamic>?) ?? {}).entries.map((e) {
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 4.0),
+                                child: Row(
+                                  children: [
+                                    SizedBox(width: 110, child: Text(e.key, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.purpleAccent))),
+                                    Expanded(child: Text('${e.value}')),
+                                  ],
+                                ),
+                              );
+                            })),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    const Text('Changes vs Existing Tags', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 8),
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(12.0),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if ((_proposal?["changes"] as Map<String, dynamic>? ?? {}).isEmpty)
+                              const Text('No tag changes needed (already matches or empty existing).', style: TextStyle(color: Colors.grey))
+                            else
+                              ...(((_proposal?["changes"] as Map<String, dynamic>?) ?? {}).entries.map((e) {
+                                final change = e.value as Map<String, dynamic>;
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 4.0),
+                                  child: Row(
+                                    children: [
+                                      SizedBox(width: 110, child: Text(e.key, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blueAccent))),
+                                      Expanded(child: Text('${change["old"] ?? "—"}  ➔  ${change["new"] ?? "—"}')),
+                                    ],
+                                  ),
+                                );
+                              })),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    SwitchListTile(
+                      title: const Text('Skip downloading Cover Art'),
+                      subtitle: const Text('Embeds front cover art from MusicBrainz when disabled'),
+                      value: _noCover,
+                      onChanged: (val) => setState(() => _noCover = val),
+                    ),
+                    const SizedBox(height: 24),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.deepPurple,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      ),
+                      onPressed: _isApplying ? null : _applyTags,
+                      icon: _isApplying
+                          ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                          : const Icon(Icons.check),
+                      label: Text(_isApplying ? 'Applying Tags...' : 'Apply Tags & Cover to File'),
+                    ),
+                  ],
+                ),
+    );
+  }
+}
