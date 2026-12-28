@@ -49,19 +49,21 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
     });
 
     try {
-      final repairNeeded = await Future.microtask(() => _bridge.checkRepair(widget.filePath));
+      final repairNeeded = await _bridge.checkRepairAsync(widget.filePath);
+      if (!mounted) return;
       setState(() {
         _needsRepair = repairNeeded;
       });
 
-      final res = await Future.microtask(() => _bridge.processFile(
-            widget.filePath,
-            widget.rootPath,
-            widget.cachePath,
-            widget.appKey,
-            widget.userKey,
-            widget.userAgent,
-          ));
+      final res = await MusicMetaBridge.processFileShared(
+        path: widget.filePath,
+        root: widget.rootPath,
+        cachePath: widget.cachePath,
+        appKey: widget.appKey,
+        userKey: widget.userKey,
+        userAgent: widget.userAgent,
+      );
+      if (!mounted) return;
 
       setState(() {
         _isLoading = false;
@@ -75,6 +77,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
         }
       });
     } catch (e, stack) {
+      if (!mounted) return;
       setState(() {
         _isLoading = false;
         _errorMessage = "Exception: $e\n$stack";
@@ -85,7 +88,8 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
   Future<void> _repairFile() async {
     setState(() => _isLoading = true);
     try {
-      final ok = await Future.microtask(() => _bridge.repairFile(widget.filePath));
+      final ok = await _bridge.repairFileAsync(widget.filePath);
+      if (!mounted) return;
       if (ok) {
         _checkAndProcess();
       } else {
@@ -95,6 +99,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
         });
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _isLoading = false;
         _errorMessage = "Repair exception: $e";
@@ -114,18 +119,18 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
       final proposedFields = (selected?["fields"] ?? _proposal!["proposed"]) ?? {};
       final releaseId = (selected?["release_id"] ?? _proposal!["release_id"])?.toString();
 
-      final res = await Future.microtask(() => _bridge.applyProposal(
+      final res = await _bridge.applyProposalAsync(
             widget.filePath,
             proposedFields,
             releaseId,
             _noCover,
             widget.userAgent,
-          ));
+          );
+      if (!mounted) return;
 
       setState(() => _isApplying = false);
 
       if (res != null && res["success"] == true) {
-        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Tags and cover art applied successfully!')),
         );
@@ -136,6 +141,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
         });
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _isApplying = false;
         _errorMessage = "Apply exception: $e";

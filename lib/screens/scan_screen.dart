@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
@@ -62,11 +63,24 @@ class ScanScreenState extends State<ScanScreen> {
 
   Future<Uint8List?> _coverFor(String path) {
     return _coverFutures.putIfAbsent(path, () async {
-      final res = await Future.microtask(() => _bridge.getCover(path));
+      final res = await _bridge.getCoverAsync(path);
       final data = res["data"];
       if (data == null) return null;
       return base64Decode(data.toString());
     });
+  }
+
+  Future<String> _resolveCachePath() async {
+    try {
+      final supportDir = await getApplicationSupportDirectory();
+      return "${supportDir.path}/.musicmeta/cache.json";
+    } catch (_) {
+      final appData = Platform.environment['APPDATA'];
+      if (appData != null && appData.isNotEmpty) {
+        return "$appData/MusicMeta/.musicmeta/cache.json";
+      }
+      return "${Directory.systemTemp.path}/MusicMeta/.musicmeta/cache.json";
+    }
   }
 
   Widget _leadingFor(Map<String, dynamic> fileItem) {
@@ -93,8 +107,9 @@ class ScanScreenState extends State<ScanScreen> {
       _statusMessage = "Scanning local files...";
     });
 
-    final res = await Future.microtask(() => _bridge.scanDir(dir, skipTagged));
-    
+    final res = await _bridge.scanDirAsync(dir, skipTagged);
+    if (!mounted) return;
+
     setState(() {
       _isLoading = false;
       if (res.containsKey("error")) {
@@ -267,13 +282,7 @@ class ScanScreenState extends State<ScanScreen> {
                               final userKey = prefs.getString("acoustid_user_key");
                               final userAgent = prefs.getString("musicbrainz_user_agent");
                               
-                              String cachePath;
-                              try {
-                                final cacheDir = await getApplicationDocumentsDirectory();
-                                cachePath = "${cacheDir.path}/.musicmeta/cache.json";
-                              } catch (_) {
-                                cachePath = ".musicmeta/cache.json";
-                              }
+                              final cachePath = await _resolveCachePath();
 
                               if (!context.mounted) return;
                               Navigator.push(

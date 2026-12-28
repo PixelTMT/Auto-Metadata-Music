@@ -1,6 +1,7 @@
 import 'dart:ffi' as ffi;
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'package:ffi/ffi.dart' as pkg_ffi;
 
 // FFI signatures
@@ -186,5 +187,64 @@ class MusicMetaBridge {
     } catch (e) {
       return {"data": null};
     }
+  }
+
+  // FFI calls are synchronous; run them on a worker isolate so the UI never blocks.
+  // Each closure builds its own bridge because native handles cannot cross isolates.
+  Future<Map<String, dynamic>> scanDirAsync(String dir, bool skipTagged) {
+    return Isolate.run(() => MusicMetaBridge().scanDir(dir, skipTagged));
+  }
+
+  Future<Map<String, dynamic>> processFileAsync(
+    String path,
+    String root,
+    String cachePath,
+    String appKey,
+    String? userKey,
+    String? userAgent,
+  ) {
+    return Isolate.run(() => MusicMetaBridge().processFile(path, root, cachePath, appKey, userKey, userAgent));
+  }
+
+  Future<Map<String, dynamic>> applyProposalAsync(
+    String path,
+    Map<String, dynamic> proposedFields,
+    String? releaseId,
+    bool noCover,
+    String? userAgent,
+  ) {
+    return Isolate.run(() => MusicMetaBridge().applyProposal(path, proposedFields, releaseId, noCover, userAgent));
+  }
+
+  Future<bool> checkRepairAsync(String path) {
+    return Isolate.run(() => MusicMetaBridge().checkRepair(path));
+  }
+
+  Future<bool> repairFileAsync(String path) {
+    return Isolate.run(() => MusicMetaBridge().repairFile(path));
+  }
+
+  Future<Map<String, dynamic>> getCoverAsync(String path) {
+    return Isolate.run(() => MusicMetaBridge().getCover(path));
+  }
+
+  static final Map<String, Future<Map<String, dynamic>>> _inFlight = {};
+
+  /// Reuses the running work when the same file is opened again before it finishes.
+  static Future<Map<String, dynamic>> processFileShared({
+    required String path,
+    required String root,
+    required String cachePath,
+    required String appKey,
+    String? userKey,
+    String? userAgent,
+  }) {
+    final key = "$cachePath|$path";
+    final running = _inFlight[key];
+    if (running != null) return running;
+    final future = MusicMetaBridge().processFileAsync(path, root, cachePath, appKey, userKey, userAgent);
+    _inFlight[key] = future;
+    future.whenComplete(() => _inFlight.remove(key)).ignore();
+    return future;
   }
 }

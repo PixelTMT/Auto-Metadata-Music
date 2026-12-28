@@ -24,3 +24,4 @@ rust/target/
 
 # Local cache / metadata
 .musicmeta/
+.mcp.json
