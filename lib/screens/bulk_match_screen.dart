@@ -17,6 +17,7 @@ class BulkMatchScreen extends StatefulWidget {
   final bool needsFullRescan;
   final bool ignoreIgnoredFiles;
   final bool ignoreAlreadyTagged;
+  final int? maxFiles;
 
   const BulkMatchScreen({
     super.key,
@@ -30,6 +31,7 @@ class BulkMatchScreen extends StatefulWidget {
     required this.needsFullRescan,
     required this.ignoreIgnoredFiles,
     required this.ignoreAlreadyTagged,
+    this.maxFiles,
   });
 
   @override
@@ -134,6 +136,7 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
         ignoredFiles: _ignoredPaths,
         ignoreIgnoredFiles: widget.ignoreIgnoredFiles,
         ignoreAlreadyTagged: widget.ignoreAlreadyTagged,
+        maxFiles: widget.maxFiles,
       );
     } else {
       targets = widget.initialFiles;

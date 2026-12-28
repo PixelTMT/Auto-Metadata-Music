@@ -65,6 +65,41 @@ void main() {
         equals(['/music/untagged.mp3', '/music/partial.mp3', '/music/tagged.mp3']),
       );
     });
+
+    test('caps selected files when maxFiles is provided', () {
+      final limited = selectBulkTargetFiles(
+        files,
+        ignoredFiles: ignored,
+        ignoreIgnoredFiles: true,
+        ignoreAlreadyTagged: false,
+        maxFiles: 2,
+      );
+      expect(
+        limited.map((e) => e['path']),
+        equals(['/music/untagged.mp3', '/music/partial.mp3']),
+      );
+
+      final largerLimit = selectBulkTargetFiles(
+        files,
+        ignoredFiles: ignored,
+        ignoreIgnoredFiles: true,
+        ignoreAlreadyTagged: true,
+        maxFiles: 10,
+      );
+      expect(
+        largerLimit.map((e) => e['path']),
+        equals(['/music/untagged.mp3', '/music/partial.mp3']),
+      );
+
+      final zeroLimit = selectBulkTargetFiles(
+        files,
+        ignoredFiles: ignored,
+        ignoreIgnoredFiles: true,
+        ignoreAlreadyTagged: true,
+        maxFiles: 0,
+      );
+      expect(zeroLimit, isEmpty);
+    });
   });
 
   group('BulkMatchItem thresholds, choices, and ignore state', () {

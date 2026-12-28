@@ -1,6 +1,6 @@
 import 'dart:convert';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../ffi/musicmeta_bridge.dart';
@@ -252,12 +252,18 @@ class ScanScreenState extends State<ScanScreen> {
 
     var ignoreIgnoredFiles = true;
     var ignoreAlreadyTagged = true;
+    var limitToBatch = true;
+    final batchSizeController = TextEditingController(text: '10');
 
     final start = await showDialog<bool>(
       context: context,
       builder: (dialogContext) {
         return StatefulBuilder(
           builder: (context, setDialogState) {
+            final parsedLimit = int.tryParse(batchSizeController.text.trim());
+            final isLimitValid =
+                !limitToBatch || (parsedLimit != null && parsedLimit > 0);
+            final maxFiles = limitToBatch ? parsedLimit : null;
             final needsFullRescan = !ignoreAlreadyTagged && skipTagged;
             final previewTargets = needsFullRescan
                 ? null
@@ -267,6 +273,10 @@ class ScanScreenState extends State<ScanScreen> {
                     ignoreIgnoredFiles: ignoreIgnoredFiles,
                     ignoreAlreadyTagged: ignoreAlreadyTagged,
                   );
+            final totalEligible = previewTargets?.length ?? 0;
+            final matchedCount = (maxFiles != null && maxFiles > 0 && totalEligible > maxFiles)
+                ? maxFiles
+                : totalEligible;
 
             return AlertDialog(
               title: const Text('Bulk Match Options'),
@@ -293,10 +303,49 @@ class ScanScreenState extends State<ScanScreen> {
                           setDialogState(() => ignoreAlreadyTagged = val ?? true),
                     ),
                     const SizedBox(height: 8),
+                    SegmentedButton<bool>(
+                      segments: const [
+                        ButtonSegment<bool>(
+                          value: true,
+                          label: Text('Match first N'),
+                        ),
+                        ButtonSegment<bool>(
+                          value: false,
+                          label: Text('Match all'),
+                        ),
+                      ],
+                      selected: {limitToBatch},
+                      onSelectionChanged: (selection) =>
+                          setDialogState(() => limitToBatch = selection.first),
+                    ),
+                    if (limitToBatch) ...[
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: batchSizeController,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                        decoration: InputDecoration(
+                          labelText: 'Number of files to match first',
+                          isDense: true,
+                          border: const OutlineInputBorder(),
+                          errorText: isLimitValid
+                              ? null
+                              : 'Enter a number greater than 0',
+                        ),
+                        onChanged: (_) => setDialogState(() {}),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
                     Text(
-                      needsFullRescan
-                          ? 'Will scan all files in the folder to include already-tagged files (cached results reused).'
-                          : '${previewTargets!.length} file(s) will be matched (cached results reused).',
+                      !isLimitValid
+                          ? 'Enter how many files to match first.'
+                          : needsFullRescan
+                              ? (limitToBatch
+                                  ? 'Will scan all files in the folder and match up to $parsedLimit file(s) (cached results reused).'
+                                  : 'Will scan all files in the folder to include already-tagged files (cached results reused).')
+                              : (limitToBatch
+                                  ? '$matchedCount of $totalEligible file(s) will be matched (cached results reused).'
+                                  : '$totalEligible file(s) will be matched (cached results reused).'),
                       style: const TextStyle(fontSize: 13, color: Colors.grey),
                     ),
                     if (appKey.trim().isEmpty) ...[
@@ -315,7 +364,8 @@ class ScanScreenState extends State<ScanScreen> {
                   child: const Text('Cancel'),
                 ),
                 FilledButton.icon(
-                  onPressed: (previewTargets != null && previewTargets.isEmpty)
+                  onPressed: (!isLimitValid ||
+                          (previewTargets != null && previewTargets.isEmpty))
                       ? null
                       : () => Navigator.pop(dialogContext, true),
                   icon: const Icon(Icons.auto_fix_high),
@@ -328,7 +378,13 @@ class ScanScreenState extends State<ScanScreen> {
       },
     );
 
+    final maxFiles = limitToBatch
+        ? int.tryParse(batchSizeController.text.trim())
+        : null;
+    batchSizeController.dispose();
+
     if (start != true || !mounted) return;
+    if (limitToBatch && (maxFiles == null || maxFiles <= 0)) return;
 
     final needsFullRescan = !ignoreAlreadyTagged && skipTagged;
     final initialFiles = needsFullRescan
@@ -338,6 +394,7 @@ class ScanScreenState extends State<ScanScreen> {
             ignoredFiles: _ignoredFiles,
             ignoreIgnoredFiles: ignoreIgnoredFiles,
             ignoreAlreadyTagged: ignoreAlreadyTagged,
+            maxFiles: maxFiles,
           );
 
     final appliedPaths = await Navigator.push<List<String>>(
@@ -354,6 +411,7 @@ class ScanScreenState extends State<ScanScreen> {
           needsFullRescan: needsFullRescan,
           ignoreIgnoredFiles: ignoreIgnoredFiles,
           ignoreAlreadyTagged: ignoreAlreadyTagged,
+          maxFiles: maxFiles,
         ),
       ),
     );

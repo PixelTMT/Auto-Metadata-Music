@@ -57,7 +57,8 @@ cp rust/target/release/musicmeta_core.dll build/windows/x64/runner/Debug/
 To build for Android, compile via `cargo-ndk` for the target architectures (e.g., `arm64-v8a`, `armeabi-v7a`, `x86_64`) and place the `.so` files into `android/app/src/main/jniLibs/<abi>/`:
 ```bash
 # Example using cargo-ndk:
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o android/app/src/main/jniLibs build --manifest-path rust/Cargo.toml --release
+cd rust
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../android/app/src/main/jniLibs build --release
 ```
 
 ---

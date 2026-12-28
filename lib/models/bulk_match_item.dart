@@ -20,7 +20,9 @@ List<Map<String, dynamic>> selectBulkTargetFiles(
   required Set<String> ignoredFiles,
   required bool ignoreIgnoredFiles,
   required bool ignoreAlreadyTagged,
+  int? maxFiles,
 }) {
+  if (maxFiles != null && maxFiles <= 0) return const [];
   final result = <Map<String, dynamic>>[];
   for (final raw in allFiles) {
     if (raw is! Map) continue;
@@ -30,6 +32,7 @@ List<Map<String, dynamic>> selectBulkTargetFiles(
     if (ignoreIgnoredFiles && ignoredFiles.contains(path)) continue;
     if (ignoreAlreadyTagged && isFileAlreadyTagged(item)) continue;
     result.add(item);
+    if (maxFiles != null && result.length >= maxFiles) break;
   }
   return result;
 }
