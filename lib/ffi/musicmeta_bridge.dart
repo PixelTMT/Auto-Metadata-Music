@@ -2,11 +2,15 @@ import 'dart:ffi' as ffi;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'package:flutter/services.dart';
 import 'package:ffi/ffi.dart' as pkg_ffi;
 
 // FFI signatures
 typedef ScanDirC = ffi.Pointer<pkg_ffi.Utf8> Function(ffi.Pointer<pkg_ffi.Utf8>, ffi.Bool);
 typedef ScanDirDart = ffi.Pointer<pkg_ffi.Utf8> Function(ffi.Pointer<pkg_ffi.Utf8>, bool);
+
+typedef ReadFileC = ffi.Pointer<pkg_ffi.Utf8> Function(ffi.Pointer<pkg_ffi.Utf8>, ffi.Pointer<pkg_ffi.Utf8>);
+typedef ReadFileDart = ffi.Pointer<pkg_ffi.Utf8> Function(ffi.Pointer<pkg_ffi.Utf8>, ffi.Pointer<pkg_ffi.Utf8>);
 
 typedef ProcessFileC = ffi.Pointer<pkg_ffi.Utf8> Function(
     ffi.Pointer<pkg_ffi.Utf8>,
@@ -55,6 +59,7 @@ typedef FreeStringDart = void Function(ffi.Pointer<pkg_ffi.Utf8>);
 class MusicMetaBridge {
   late final ffi.DynamicLibrary _dylib;
   late final ScanDirDart _scanDir;
+  late final ReadFileDart _readFile;
   late final ProcessFileDart _processFile;
   late final ApplyProposalDart _applyProposal;
   late final CheckRepairDart _checkRepair;
@@ -76,6 +81,7 @@ class MusicMetaBridge {
     }
 
     _scanDir = _dylib.lookupFunction<ScanDirC, ScanDirDart>("musicmeta_scan_dir");
+    _readFile = _dylib.lookupFunction<ReadFileC, ReadFileDart>("musicmeta_read_file");
     _processFile = _dylib.lookupFunction<ProcessFileC, ProcessFileDart>("musicmeta_process_file");
     _applyProposal = _dylib.lookupFunction<ApplyProposalC, ApplyProposalDart>("musicmeta_apply_proposal");
     _checkRepair = _dylib.lookupFunction<CheckRepairC, CheckRepairDart>("musicmeta_check_repair");
@@ -100,6 +106,20 @@ class MusicMetaBridge {
       return jsonDecode(jsonStr);
     } catch (e) {
       return {"error": e.toString(), "files": []};
+    }
+  }
+
+  Map<String, dynamic> readFile(String path, String root) {
+    final cPath = path.toNativeUtf8();
+    final cRoot = root.toNativeUtf8();
+    final ptr = _readFile(cPath, cRoot);
+    pkg_ffi.malloc.free(cPath);
+    pkg_ffi.malloc.free(cRoot);
+    final jsonStr = _ptrToString(ptr);
+    try {
+      return jsonDecode(jsonStr);
+    } catch (e) {
+      return {"error": e.toString()};
     }
   }
 
@@ -195,6 +215,10 @@ class MusicMetaBridge {
     return Isolate.run(() => MusicMetaBridge().scanDir(dir, skipTagged));
   }
 
+  Future<Map<String, dynamic>> readFileAsync(String path, String root) {
+    return Isolate.run(() => MusicMetaBridge().readFile(path, root));
+  }
+
   Future<Map<String, dynamic>> processFileAsync(
     String path,
     String root,
@@ -246,5 +270,14 @@ class MusicMetaBridge {
     _inFlight[key] = future;
     future.whenComplete(() => _inFlight.remove(key)).ignore();
     return future;
+  }
+
+  static const _mediaScanChannel = MethodChannel('com.musicmeta.app/mediascan');
+
+  static Future<void> notifyMediaScanner(String path) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _mediaScanChannel.invokeMethod('scanFile', {'path': path});
+    } catch (_) {}
   }
 }

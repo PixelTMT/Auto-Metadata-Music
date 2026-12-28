@@ -131,8 +131,16 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
       setState(() => _isApplying = false);
 
       if (res != null && res["success"] == true) {
+        await MusicMetaBridge.notifyMediaScanner(widget.filePath);
+        if (!mounted) return;
+        final coverErr = res["cover_error"]?.toString();
+        final msg = _noCover
+            ? 'Tags applied successfully!'
+            : (coverErr != null && coverErr.isNotEmpty)
+                ? 'Tags applied, but cover art failed: $coverErr'
+                : 'Tags and cover art applied successfully!';
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Tags and cover art applied successfully!')),
+          SnackBar(content: Text(msg)),
         );
         Navigator.pop(context, true);
       } else {

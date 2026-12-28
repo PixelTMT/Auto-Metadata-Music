@@ -122,6 +122,18 @@ class ScanScreenState extends State<ScanScreen> {
     });
   }
 
+  Future<void> _refreshFile(String path) async {
+    _coverFutures.remove(path);
+    final updated = await _bridge.readFileAsync(path, savedDir);
+    if (!mounted || updated.containsKey("error")) return;
+    setState(() {
+      final idx = cachedFiles.indexWhere((item) => item["path"] == path);
+      if (idx != -1) {
+        cachedFiles[idx] = updated;
+      }
+    });
+  }
+
   List<dynamic> get _filteredFiles {
     var list = cachedFiles.where((fileItem) {
       final relpath = (fileItem["relpath"] ?? "").toLowerCase();
@@ -285,7 +297,7 @@ class ScanScreenState extends State<ScanScreen> {
                               final cachePath = await _resolveCachePath();
 
                               if (!context.mounted) return;
-                              Navigator.push(
+                              final applied = await Navigator.push<bool>(
                                 context,
                                 MaterialPageRoute(
                                   builder: (context) => FileDetailScreen(
@@ -298,6 +310,9 @@ class ScanScreenState extends State<ScanScreen> {
                                   ),
                                 ),
                               );
+                              if (applied == true) {
+                                await _refreshFile(path);
+                              }
                             },
                           );
                         },
