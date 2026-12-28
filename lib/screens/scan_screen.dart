@@ -6,7 +6,9 @@ import 'package:file_picker/file_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path_provider/path_provider.dart';
 import '../ffi/musicmeta_bridge.dart';
+import '../models/bulk_match_item.dart';
 import '../services/ignored_files_store.dart';
+import 'bulk_match_screen.dart';
 import 'file_detail_screen.dart';
 
 class ScanScreen extends StatefulWidget {
@@ -250,6 +252,140 @@ class ScanScreenState extends State<ScanScreen> {
     });
   }
 
+  Future<void> _openBulkMatch() async {
+    if (savedDir.isEmpty || _isLoading) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final appKey = prefs.getString("acoustid_app_key") ?? "";
+    final userKey = prefs.getString("acoustid_user_key");
+    final userAgent = prefs.getString("musicbrainz_user_agent");
+    final cachePath = await _resolveCachePath();
+    if (!mounted) return;
+
+    var ignoreIgnoredFiles = true;
+    var ignoreAlreadyTagged = true;
+
+    final start = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            final needsFullRescan = !ignoreAlreadyTagged && skipTagged;
+            final previewTargets = needsFullRescan
+                ? null
+                : selectBulkTargetFiles(
+                    cachedFiles,
+                    ignoredFiles: _ignoredFiles,
+                    ignoreIgnoredFiles: ignoreIgnoredFiles,
+                    ignoreAlreadyTagged: ignoreAlreadyTagged,
+                  );
+
+            return AlertDialog(
+              title: const Text('Bulk Match Options'),
+              content: SizedBox(
+                width: 440,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: ignoreIgnoredFiles,
+                      title: const Text('Ignore files in ignore list'),
+                      subtitle: Text('${_ignoredFiles.length} ignored file(s)'),
+                      onChanged: (val) =>
+                          setDialogState(() => ignoreIgnoredFiles = val ?? true),
+                    ),
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: ignoreAlreadyTagged,
+                      title: const Text('Ignore already tagged files (Title + Artist)'),
+                      subtitle: const Text('Matches the current scanner skip setting'),
+                      onChanged: (val) =>
+                          setDialogState(() => ignoreAlreadyTagged = val ?? true),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      needsFullRescan
+                          ? 'Will scan all files in the folder to include already-tagged files (cached results reused).'
+                          : '${previewTargets!.length} file(s) will be matched (cached results reused).',
+                      style: const TextStyle(fontSize: 13, color: Colors.grey),
+                    ),
+                    if (appKey.trim().isEmpty) ...[
+                      const SizedBox(height: 10),
+                      const Text(
+                        'Warning: AcoustID App Key is not set in Settings.',
+                        style: TextStyle(fontSize: 13, color: Colors.amber),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton.icon(
+                  onPressed: (previewTargets != null && previewTargets.isEmpty)
+                      ? null
+                      : () => Navigator.pop(dialogContext, true),
+                  icon: const Icon(Icons.auto_fix_high),
+                  label: const Text('Start Matching'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    if (start != true || !mounted) return;
+
+    final needsFullRescan = !ignoreAlreadyTagged && skipTagged;
+    final initialFiles = needsFullRescan
+        ? <Map<String, dynamic>>[]
+        : selectBulkTargetFiles(
+            cachedFiles,
+            ignoredFiles: _ignoredFiles,
+            ignoreIgnoredFiles: ignoreIgnoredFiles,
+            ignoreAlreadyTagged: ignoreAlreadyTagged,
+          );
+
+    final appliedPaths = await Navigator.push<List<String>>(
+      context,
+      MaterialPageRoute(
+        builder: (context) => BulkMatchScreen(
+          rootPath: savedDir,
+          cachePath: cachePath,
+          appKey: appKey,
+          userKey: userKey,
+          userAgent: userAgent,
+          initialFiles: initialFiles,
+          initialIgnoredPaths: _ignoredFiles,
+          needsFullRescan: needsFullRescan,
+          ignoreIgnoredFiles: ignoreIgnoredFiles,
+          ignoreAlreadyTagged: ignoreAlreadyTagged,
+        ),
+      ),
+    );
+
+    final updatedIgnored = await IgnoredFilesStore.load();
+    if (!mounted) return;
+    setState(() {
+      _ignoredFiles = updatedIgnored;
+      if (cachedFiles.isNotEmpty) {
+        _statusMessage = _scanStatusMessage(cachedFiles.length);
+      }
+    });
+
+    if (appliedPaths != null && appliedPaths.isNotEmpty) {
+      for (final path in appliedPaths) {
+        await _refreshFile(path);
+      }
+    }
+  }
+
   List<dynamic> get _filteredFiles {
     var list = cachedFiles.where((fileItem) {
       final path = (fileItem["path"] ?? "").toString();
@@ -331,10 +467,26 @@ class ScanScreenState extends State<ScanScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                ElevatedButton.icon(
-                  onPressed: _pickFolder,
-                  icon: const Icon(Icons.folder_open),
-                  label: Text(savedDir.isEmpty ? 'Select Music Directory' : 'Folder: $savedDir'),
+                Row(
+                  children: [
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: _pickFolder,
+                        icon: const Icon(Icons.folder_open),
+                        label: Text(
+                          savedDir.isEmpty ? 'Select Music Directory' : 'Folder: $savedDir',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.tonalIcon(
+                      onPressed: (savedDir.isEmpty || _isLoading) ? null : _openBulkMatch,
+                      icon: const Icon(Icons.auto_fix_high),
+                      label: const Text('Bulk Match'),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 8),
                 Row(
