@@ -108,20 +108,16 @@ fn _pick_genre(recording: &serde_json::Value) -> String {
     "".to_string()
 }
 
-pub fn resolve(candidate: &Candidate, recording: &serde_json::Value) -> serde_json::Value {
+fn _sorted_releases(recording: &serde_json::Value) -> Vec<serde_json::Value> {
     let mut releases: Vec<serde_json::Value> = recording.get("releases")
         .and_then(|r| r.as_array())
         .cloned()
         .unwrap_or_default();
-    
-    releases.sort_by(|a, b| {
-        let ra = _release_rank(a);
-        let rb = _release_rank(b);
-        ra.cmp(&rb)
-    });
+    releases.sort_by(|a, b| _release_rank(a).cmp(&_release_rank(b)));
+    releases
+}
 
-    let chosen = releases.first();
-
+fn _build(candidate: &Candidate, recording: &serde_json::Value, chosen: Option<&serde_json::Value>) -> serde_json::Value {
     let mut fields = serde_json::Map::new();
     let title = recording.get("title").and_then(|t| t.as_str()).map(String::from).unwrap_or(candidate.title.clone());
     let raw_artist = _artist_credit(recording.get("artist-credit").and_then(|c| c.as_array()));
@@ -197,4 +193,18 @@ pub fn resolve(candidate: &Candidate, recording: &serde_json::Value) -> serde_js
     out.insert("release_title".to_string(), serde_json::Value::String(release_title));
     out.insert("duration_ms".to_string(), candidate.duration_ms.map(|d| serde_json::Value::Number(d.into())).unwrap_or(serde_json::Value::Null));
     serde_json::Value::Object(out)
+}
+
+pub fn resolve(candidate: &Candidate, recording: &serde_json::Value) -> serde_json::Value {
+    let releases = _sorted_releases(recording);
+    _build(candidate, recording, releases.first())
+}
+
+/// One resolved payload per ranked release so the UI can offer release/cover choices.
+pub fn resolve_releases(candidate: &Candidate, recording: &serde_json::Value) -> Vec<serde_json::Value> {
+    let releases = _sorted_releases(recording);
+    if releases.is_empty() {
+        return vec![_build(candidate, recording, None)];
+    }
+    releases.iter().map(|rel| _build(candidate, recording, Some(rel))).collect()
 }

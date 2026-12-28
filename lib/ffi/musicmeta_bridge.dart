@@ -45,6 +45,9 @@ typedef CheckRepairDart = bool Function(ffi.Pointer<pkg_ffi.Utf8>);
 typedef RepairFileC = ffi.Bool Function(ffi.Pointer<pkg_ffi.Utf8>);
 typedef RepairFileDart = bool Function(ffi.Pointer<pkg_ffi.Utf8>);
 
+typedef GetCoverC = ffi.Pointer<pkg_ffi.Utf8> Function(ffi.Pointer<pkg_ffi.Utf8>);
+typedef GetCoverDart = ffi.Pointer<pkg_ffi.Utf8> Function(ffi.Pointer<pkg_ffi.Utf8>);
+
 typedef FreeStringC = ffi.Void Function(ffi.Pointer<pkg_ffi.Utf8>);
 typedef FreeStringDart = void Function(ffi.Pointer<pkg_ffi.Utf8>);
 
@@ -55,6 +58,7 @@ class MusicMetaBridge {
   late final ApplyProposalDart _applyProposal;
   late final CheckRepairDart _checkRepair;
   late final RepairFileDart _repairFile;
+  late final GetCoverDart _getCover;
   late final FreeStringDart _freeString;
 
   MusicMetaBridge() {
@@ -75,6 +79,7 @@ class MusicMetaBridge {
     _applyProposal = _dylib.lookupFunction<ApplyProposalC, ApplyProposalDart>("musicmeta_apply_proposal");
     _checkRepair = _dylib.lookupFunction<CheckRepairC, CheckRepairDart>("musicmeta_check_repair");
     _repairFile = _dylib.lookupFunction<RepairFileC, RepairFileDart>("musicmeta_repair_file");
+    _getCover = _dylib.lookupFunction<GetCoverC, GetCoverDart>("musicmeta_get_cover");
     _freeString = _dylib.lookupFunction<FreeStringC, FreeStringDart>("musicmeta_free_string");
   }
 
@@ -168,5 +173,18 @@ class MusicMetaBridge {
     final res = _repairFile(cPath);
     pkg_ffi.malloc.free(cPath);
     return res;
+  }
+
+  /// Returns embedded cover as base64 in `data` (null when absent) plus `mime`.
+  Map<String, dynamic> getCover(String path) {
+    final cPath = path.toNativeUtf8();
+    final ptr = _getCover(cPath);
+    pkg_ffi.malloc.free(cPath);
+    final jsonStr = _ptrToString(ptr);
+    try {
+      return jsonDecode(jsonStr);
+    } catch (e) {
+      return {"data": null};
+    }
   }
 }

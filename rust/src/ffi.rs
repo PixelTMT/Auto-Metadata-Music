@@ -45,6 +45,7 @@ pub extern "C" fn musicmeta_scan_dir(dir_ptr: *const c_char, skip_tagged: bool) 
             item.insert("path".into(), serde_json::Value::String(path.to_string_lossy().into()));
             item.insert("relpath".into(), serde_json::Value::String(path.strip_prefix(root).unwrap_or(path).to_string_lossy().into()));
             item.insert("tags".into(), serde_json::Value::Object(fields));
+            item.insert("has_cover".into(), serde_json::Value::Bool(t.cover.is_some()));
             files.push(serde_json::Value::Object(item));
         }
     }
@@ -148,6 +149,21 @@ pub extern "C" fn musicmeta_apply_proposal(
     }
 
     _str_to_c("{\"success\":true}".into())
+}
+
+#[no_mangle]
+pub extern "C" fn musicmeta_get_cover(path_ptr: *const c_char) -> *mut c_char {
+    use base64::Engine;
+    let path_str = unsafe { CStr::from_ptr(path_ptr).to_string_lossy() };
+    let t = read(Path::new(&*path_str));
+    match t.cover {
+        Some(bytes) => {
+            let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            let json = serde_json::json!({ "data": data, "mime": t.cover_mime });
+            _str_to_c(json.to_string())
+        }
+        None => _str_to_c("{\"data\":null}".into()),
+    }
 }
 
 #[no_mangle]

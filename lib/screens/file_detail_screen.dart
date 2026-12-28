@@ -32,6 +32,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
   String _errorMessage = "";
   bool _noCover = false;
   bool _needsRepair = false;
+  int _selectedIndex = 0;
   late MusicMetaBridge _bridge;
 
   @override
@@ -70,6 +71,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
           _errorMessage = res["error"].toString();
         } else {
           _proposal = res;
+          _selectedIndex = 0;
         }
       });
     } catch (e, stack) {
@@ -105,8 +107,12 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
     setState(() => _isApplying = true);
 
     try {
-      final proposedFields = _proposal!["proposed"] ?? {};
-      final releaseId = _proposal!["release_id"]?.toString();
+      final candidates = (_proposal!["candidates"] as List?) ?? const [];
+      final selected = candidates.isNotEmpty && _selectedIndex < candidates.length
+          ? candidates[_selectedIndex] as Map<String, dynamic>
+          : null;
+      final proposedFields = (selected?["fields"] ?? _proposal!["proposed"]) ?? {};
+      final releaseId = (selected?["release_id"] ?? _proposal!["release_id"])?.toString();
 
       final res = await Future.microtask(() => _bridge.applyProposal(
             widget.filePath,
@@ -135,6 +141,69 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
         _errorMessage = "Apply exception: $e";
       });
     }
+  }
+
+  Map<String, dynamic>? _selectedCandidate() {
+    final list = _proposal?["candidates"] as List?;
+    if (list == null || list.isEmpty || _selectedIndex >= list.length) return null;
+    return list[_selectedIndex] as Map<String, dynamic>;
+  }
+
+  Map<String, dynamic> _currentFields() {
+    final fields = _selectedCandidate()?["fields"] ?? _proposal?["proposed"];
+    return fields is Map ? Map<String, dynamic>.from(fields) : const {};
+  }
+
+  Map<String, dynamic> _currentChanges() {
+    final changes = _selectedCandidate()?["changes"] ?? _proposal?["changes"];
+    return changes is Map ? Map<String, dynamic>.from(changes) : const {};
+  }
+
+  Widget _buildCandidateList() {
+    final list = (_proposal?["candidates"] as List?) ?? const [];
+    if (list.isEmpty) return const SizedBox.shrink();
+    return Card(
+      child: Column(
+        children: [
+          for (var i = 0; i < list.length; i++)
+            _candidateTile(i, list[i] as Map<String, dynamic>),
+        ],
+      ),
+    );
+  }
+
+  Widget _candidateTile(int index, Map<String, dynamic> c) {
+    final coverUrl = c["cover_url"]?.toString();
+    final score = (c["score"] as num?)?.toStringAsFixed(2) ?? "";
+    final durMs = c["duration_ms"] as int?;
+    final dur = durMs == null ? "" : "${(durMs / 60000).floor()}:${((durMs / 1000) % 60).floor().toString().padLeft(2, '0')}";
+    final selected = index == _selectedIndex;
+    final subtitle = [
+      c["artist"]?.toString() ?? "",
+      c["release_title"]?.toString() ?? "",
+    ].where((s) => s.isNotEmpty).join("  •  ");
+
+    return ListTile(
+      selected: selected,
+      leading: ClipRRect(
+        borderRadius: BorderRadius.circular(4),
+        child: SizedBox(
+          width: 48,
+          height: 48,
+          child: coverUrl == null || coverUrl.isEmpty
+              ? const Icon(Icons.music_note)
+              : Image.network(
+                  coverUrl,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) => const Icon(Icons.music_note),
+                ),
+        ),
+      ),
+      title: Text(c["title"]?.toString() ?? "", maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: Text([subtitle, if (dur.isNotEmpty) dur, 'match $score'].where((s) => s.isNotEmpty).join("  •  "), maxLines: 1, overflow: TextOverflow.ellipsis),
+      trailing: selected ? const Icon(Icons.check_circle, color: Colors.green) : null,
+      onTap: () => setState(() => _selectedIndex = index),
+    );
   }
 
   @override
@@ -222,13 +291,15 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
                     const SizedBox(height: 16),
                     const Text('Proposed Metadata Tags', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                     const SizedBox(height: 8),
+                    _buildCandidateList(),
+                    const SizedBox(height: 16),
                     Card(
                       child: Padding(
                         padding: const EdgeInsets.all(12.0),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            ...(((_proposal?["proposed"] as Map<String, dynamic>?) ?? {}).entries.map((e) {
+                            ..._currentFields().entries.map((e) {
                               return Padding(
                                 padding: const EdgeInsets.symmetric(vertical: 4.0),
                                 child: Row(
@@ -238,7 +309,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
                                   ],
                                 ),
                               );
-                            })),
+                            }),
                           ],
                         ),
                       ),
@@ -252,10 +323,10 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            if ((_proposal?["changes"] as Map<String, dynamic>? ?? {}).isEmpty)
+                            if (_currentChanges().isEmpty)
                               const Text('No tag changes needed (already matches or empty existing).', style: TextStyle(color: Colors.grey))
                             else
-                              ...(((_proposal?["changes"] as Map<String, dynamic>?) ?? {}).entries.map((e) {
+                              ..._currentChanges().entries.map((e) {
                                 final change = e.value as Map<String, dynamic>;
                                 return Padding(
                                   padding: const EdgeInsets.symmetric(vertical: 4.0),
@@ -266,7 +337,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
                                     ],
                                   ),
                                 );
-                              })),
+                                }),
                           ],
                         ),
                       ),

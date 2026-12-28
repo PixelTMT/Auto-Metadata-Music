@@ -2,7 +2,7 @@ use crate::adapters::tags::{Tags, read};
 use crate::adapters::{acoustid, coverart, fingerprint, musicbrainz};
 use crate::cache::Cache;
 use crate::core::proposal::Proposal;
-use crate::core::resolver::resolve;
+use crate::core::resolver::resolve_releases;
 use crate::core::scanner::diff;
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,8 @@ fn fp_cache_key(path: &Path) -> String {
     if let Ok(meta) = std::fs::metadata(path) {
         let size = meta.len();
         let mtime = meta.modified().map(|t| t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()).unwrap_or(0);
-        format!("{}|{}|{}", path.to_string_lossy(), size, mtime)
+        // v2: fingerprints cached before the true container duration fix are invalid.
+        format!("v2|{}|{}|{}", path.to_string_lossy(), size, mtime)
     } else {
         path.to_string_lossy().to_string()
     }
@@ -68,44 +69,68 @@ pub fn build_proposal_for_file(
     };
 
     let match_res = crate::core::matcher::match_acoustid(&ac_payload, duration);
-    proposal.candidates = match_res.candidates.iter().map(|c| serde_json::to_value(c).unwrap()).collect();
     proposal.confidence = match_res.level.clone();
 
-    let best = match match_res.best() {
-        Some(b) => b,
-        None => {
-            proposal.confidence = crate::core::confidence::NONE.to_string();
-            return proposal;
-        }
-    };
+    let existing = read(path);
 
-    proposal.source = best.source.clone();
-
-    let recording = match cache.get("musicbrainz", &best.mbid) {
-        Some(v) => v,
-        None => {
-            match musicbrainz::lookup_recording(&best.mbid, user_agent) {
+    // Flatten candidates x ranked releases into selectable options; each carries its own fields,
+    // cover URL and diff so the UI can switch choices without another round-trip.
+    let mut options: Vec<serde_json::Value> = Vec::new();
+    let mut mb_error: Option<String> = None;
+    for cand in match_res.candidates.iter().take(5) {
+        let recording = match cache.get("musicbrainz", &cand.mbid) {
+            Some(v) => v,
+            None => match musicbrainz::lookup_recording(&cand.mbid, user_agent) {
                 Ok(v) => {
-                    cache.put("musicbrainz", &best.mbid, v.clone());
+                    cache.put("musicbrainz", &cand.mbid, v.clone());
                     let _ = cache.save();
                     v
                 }
                 Err(e) => {
-                    proposal.error = Some(format!("MusicBrainz failed: {}", e));
-                    return proposal;
+                    if mb_error.is_none() {
+                        mb_error = Some(format!("MusicBrainz failed: {}", e));
+                    }
+                    continue;
                 }
-            }
+            },
+        };
+
+        for resolved in resolve_releases(cand, &recording).into_iter().take(5) {
+            let fields = resolved.get("fields").and_then(|f| f.as_object()).cloned().unwrap_or_default();
+            let release_id = resolved.get("release_id").and_then(|r| r.as_str()).map(String::from);
+            let release_title = resolved.get("release_title").and_then(|r| r.as_str()).unwrap_or("").to_string();
+            let title = fields.get("title").and_then(|t| t.as_str()).unwrap_or(&cand.title).to_string();
+            let artist = fields.get("artist").and_then(|t| t.as_str()).unwrap_or(&cand.artist).to_string();
+            let change_map: serde_json::Map<String, serde_json::Value> = diff(&existing, &fields).into_iter().collect();
+            options.push(serde_json::json!({
+                "mbid": cand.mbid,
+                "title": title,
+                "artist": artist,
+                "score": cand.score,
+                "duration_ms": cand.duration_ms,
+                "release_id": release_id,
+                "release_title": release_title,
+                "cover_url": release_id.as_ref().map(|id| format!("https://coverartarchive.org/release/{}/front-500", id)),
+                "fields": fields,
+                "changes": change_map,
+            }));
         }
-    };
-
-    let resolved = resolve(best, &recording);
-    if let Some(fields) = resolved.get("fields").and_then(|f| f.as_object()) {
-        proposal.proposed = fields.clone();
     }
-    proposal.recording_id = resolved.get("recording_id").and_then(|r| r.as_str()).map(String::from);
-    proposal.release_id = resolved.get("release_id").and_then(|r| r.as_str()).map(String::from);
 
-    let existing = read(path);
-    proposal.changes = diff(&existing, &proposal.proposed);
+    if let Some(first) = options.first() {
+        proposal.source = match_res.best().map(|b| b.source.clone()).unwrap_or_default();
+        proposal.proposed = first["fields"].as_object().cloned().unwrap_or_default();
+        proposal.recording_id = first["mbid"].as_str().map(String::from);
+        proposal.release_id = first["release_id"].as_str().map(String::from);
+        proposal.changes = first["changes"].as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+    }
+    proposal.candidates = options;
+
+    if proposal.proposed.is_empty() && proposal.confidence != crate::core::confidence::NONE {
+        proposal.confidence = crate::core::confidence::NONE.to_string();
+        if let Some(e) = mb_error {
+            proposal.error = Some(e);
+        }
+    }
     proposal
 }

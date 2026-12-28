@@ -239,7 +239,8 @@ pub fn write(path: &Path, tags: &Tags) -> Result<(), String> {
     if let Some(v) = tags.disctotal { tag.set_disk_total(v); }
 
     if let Some(cover_bytes) = &tags.cover {
-        tag.clear();
+        // Tag::clear() also drops every text item (lofty 0.21), wiping the fields set above.
+        tag.remove_picture_type(lofty::picture::PictureType::CoverFront);
         let mime = if tags.cover_mime.is_empty() { lofty::picture::MimeType::Jpeg } else { lofty::picture::MimeType::from_str(&tags.cover_mime) };
         let pic = lofty::picture::Picture::new_unchecked(
             lofty::picture::PictureType::CoverFront,

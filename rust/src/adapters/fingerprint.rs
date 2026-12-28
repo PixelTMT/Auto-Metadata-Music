@@ -33,6 +33,14 @@ pub fn fingerprint(path: &std::path::Path, max_seconds: u32) -> Result<serde_jso
 
     let sample_rate = audio_params.sample_rate.unwrap_or(44100);
     let channels = audio_params.channels.as_ref().map(|c| c.count()).unwrap_or(2) as u32;
+    // AcoustID compares the whole-file duration against recording lengths, so read it from the
+    // container instead of the decoded-sample count (which is capped at max_seconds below).
+    let mut container_duration_s = track
+        .duration
+        .zip(track.time_base)
+        .and_then(|(dur, tb)| tb.calc_duration(dur))
+        .map(|t| t.as_secs_f64())
+        .filter(|d| *d > 0.0);
 
     let mut registry = CodecRegistry::new();
     symphonia::default::register_enabled_codecs(&mut registry);
@@ -72,7 +80,8 @@ pub fn fingerprint(path: &std::path::Path, max_seconds: u32) -> Result<serde_jso
         }
     }
 
-    let duration_s = sample_count as f64 / (sample_rate as f64 * channels as f64);
+    let decoded_duration_s = sample_count as f64 / (sample_rate as f64 * channels as f64);
+    let duration_s = container_duration_s.take().unwrap_or(decoded_duration_s);
 
     let mut printer = rusty_chromaprint::Fingerprinter::new(&rusty_chromaprint::Configuration::preset_test2());
     printer.start(sample_rate, channels).map_err(|e| e.to_string())?;

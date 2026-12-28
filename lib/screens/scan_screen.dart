@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -16,6 +18,7 @@ class ScanScreenState extends State<ScanScreen> {
   static String savedDir = "";
   static bool skipTagged = true;
   static List<dynamic> cachedFiles = [];
+  static final Map<String, Future<Uint8List?>> _coverFutures = {};
 
   bool _isLoading = false;
   String _statusMessage = "Select a music folder to begin scanning (local device scan only, zero network cost).";
@@ -57,7 +60,34 @@ class ScanScreenState extends State<ScanScreen> {
     }
   }
 
+  Future<Uint8List?> _coverFor(String path) {
+    return _coverFutures.putIfAbsent(path, () async {
+      final res = await Future.microtask(() => _bridge.getCover(path));
+      final data = res["data"];
+      if (data == null) return null;
+      return base64Decode(data.toString());
+    });
+  }
+
+  Widget _leadingFor(Map<String, dynamic> fileItem) {
+    const icon = Icon(Icons.audio_file, color: Colors.deepPurpleAccent);
+    if (fileItem["has_cover"] != true) return icon;
+    return FutureBuilder<Uint8List?>(
+      future: _coverFor(fileItem["path"] ?? ""),
+      builder: (context, snap) {
+        final bytes = snap.data;
+        if (bytes == null) return icon;
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: Image.memory(bytes, width: 40, height: 40, fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => icon),
+        );
+      },
+    );
+  }
+
   Future<void> _scanFolder(String dir) async {
+    _coverFutures.clear();
     setState(() {
       _isLoading = true;
       _statusMessage = "Scanning local files...";
@@ -227,7 +257,7 @@ class ScanScreenState extends State<ScanScreen> {
                           ].join(" - ");
 
                           return ListTile(
-                            leading: const Icon(Icons.audio_file, color: Colors.deepPurpleAccent),
+                            leading: _leadingFor(fileItem),
                             title: Text(relpath, maxLines: 1, overflow: TextOverflow.ellipsis),
                             subtitle: Text(subtitle.isEmpty ? 'No existing metadata tags' : subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
                             trailing: const Icon(Icons.chevron_right),
