@@ -18,6 +18,19 @@ fn _str_to_c(s: String) -> *mut c_char {
     CString::new(s).unwrap_or_default().into_raw()
 }
 
+fn _file_item(path: &Path, root: &Path) -> (serde_json::Value, bool) {
+    // Guard against corrupted files during scan
+    let t = std::panic::catch_unwind(|| read(path)).unwrap_or_default();
+    let fields = t.as_fields();
+    let has_req = fields.contains_key("title") && fields.contains_key("artist");
+    let mut item = serde_json::Map::new();
+    item.insert("path".into(), serde_json::Value::String(path.to_string_lossy().into()));
+    item.insert("relpath".into(), serde_json::Value::String(path.strip_prefix(root).unwrap_or(path).to_string_lossy().into()));
+    item.insert("tags".into(), serde_json::Value::Object(fields));
+    item.insert("has_cover".into(), serde_json::Value::Bool(t.cover.is_some()));
+    (serde_json::Value::Object(item), has_req)
+}
+
 #[no_mangle]
 pub extern "C" fn musicmeta_scan_dir(dir_ptr: *const c_char, skip_tagged: bool) -> *mut c_char {
     let dir_str = unsafe {
@@ -34,23 +47,32 @@ pub extern "C" fn musicmeta_scan_dir(dir_ptr: *const c_char, skip_tagged: bool) 
     for entry in walker.into_iter().filter_map(|e| e.ok()) {
         let path = entry.path();
         if path.is_file() && crate::adapters::tags::is_audio(path) {
-            // Guard against corrupted files during scan
-            let t = std::panic::catch_unwind(|| read(path)).unwrap_or_default();
-            let fields = t.as_fields();
-            let has_req = fields.contains_key("title") && fields.contains_key("artist");
+            let (item, has_req) = _file_item(path, root);
             if skip_tagged && has_req {
                 continue;
             }
-            let mut item = serde_json::Map::new();
-            item.insert("path".into(), serde_json::Value::String(path.to_string_lossy().into()));
-            item.insert("relpath".into(), serde_json::Value::String(path.strip_prefix(root).unwrap_or(path).to_string_lossy().into()));
-            item.insert("tags".into(), serde_json::Value::Object(fields));
-            item.insert("has_cover".into(), serde_json::Value::Bool(t.cover.is_some()));
-            files.push(serde_json::Value::Object(item));
+            files.push(item);
         }
     }
     let res = serde_json::json!({ "files": files });
     _str_to_c(res.to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn musicmeta_read_file(path_ptr: *const c_char, root_ptr: *const c_char) -> *mut c_char {
+    let path_str = unsafe {
+        if path_ptr.is_null() { return _str_to_c("{\"error\":\"null path\"}".into()); }
+        CStr::from_ptr(path_ptr).to_string_lossy()
+    };
+    let root_str = unsafe {
+        if root_ptr.is_null() { std::borrow::Cow::Borrowed("") } else { CStr::from_ptr(root_ptr).to_string_lossy() }
+    };
+    let path = Path::new(&*path_str);
+    if !path.exists() {
+        return _str_to_c("{\"error\":\"file not found\"}".into());
+    }
+    let (item, _) = _file_item(path, Path::new(&*root_str));
+    _str_to_c(item.to_string())
 }
 
 #[no_mangle]
@@ -133,22 +155,32 @@ pub extern "C" fn musicmeta_apply_proposal(
     merged.cover = original.cover;
     merged.cover_mime = original.cover_mime;
 
+    let mut cover_error: Option<String> = None;
     if !no_cover {
         if let Some(rel_id) = release_id {
             if !rel_id.is_empty() {
-                if let Ok((bytes, mime)) = crate::adapters::coverart::fetch_front(&rel_id, ua.as_deref()) {
-                    merged.cover = Some(bytes);
-                    merged.cover_mime = mime;
+                match crate::adapters::coverart::fetch_front(&rel_id, ua.as_deref()) {
+                    Ok((bytes, mime)) => {
+                        merged.cover = Some(bytes);
+                        merged.cover_mime = mime;
+                    }
+                    Err(e) => {
+                        cover_error = Some(e);
+                    }
                 }
             }
         }
     }
 
     if let Err(e) = write(path, &merged) {
-        return _str_to_c(format!("{{\"success\":false,\"error\":\"{}\"}}", e));
+        return _str_to_c(serde_json::json!({"success": false, "error": e}).to_string());
     }
 
-    _str_to_c("{\"success\":true}".into())
+    let mut res = serde_json::json!({"success": true});
+    if let Some(err) = cover_error {
+        res["cover_error"] = serde_json::Value::String(err);
+    }
+    _str_to_c(res.to_string())
 }
 
 #[no_mangle]

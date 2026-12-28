@@ -203,7 +203,10 @@ pub fn read(path: &Path) -> Tags {
         tags.discnumber = tag.disk();
         tags.disctotal = tag.disk_total();
 
-        if let Some(pic) = tag.pictures().first() {
+        let front = tag.pictures().iter()
+            .find(|p| p.pic_type() == lofty::picture::PictureType::CoverFront)
+            .or_else(|| tag.pictures().first());
+        if let Some(pic) = front {
             tags.cover = Some(pic.data().to_vec());
             tags.cover_mime = pic.mime_type().map(|m| m.as_str().to_string()).unwrap_or_else(|| "image/jpeg".into());
         }
@@ -231,7 +234,11 @@ pub fn write(path: &Path, tags: &Tags) -> Result<(), String> {
     if !tags.artist.is_empty() { tag.set_artist(tags.artist.clone()); }
     if !tags.album.is_empty() { tag.set_album(tags.album.clone()); }
     if !tags.albumartist.is_empty() { tag.insert(lofty::tag::TagItem::new(ItemKey::AlbumArtist, ItemValue::Text(tags.albumartist.clone()))); }
-    if !tags.date.is_empty() { tag.set_year(tags.date.chars().take(4).collect::<String>().parse().unwrap_or(0)); }
+    if !tags.date.is_empty() {
+        if let Ok(year) = tags.date.chars().take(4).collect::<String>().parse::<u32>() {
+            tag.set_year(year);
+        }
+    }
     if !tags.genre.is_empty() { tag.set_genre(tags.genre.clone()); }
     if let Some(v) = tags.tracknumber { tag.set_track(v); }
     if let Some(v) = tags.tracktotal { tag.set_track_total(v); }

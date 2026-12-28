@@ -43,18 +43,41 @@ MusicMeta is a cross-platform (Windows & Android) music metadata tagger built wi
 - **Flutter SDK** (`^3.14.4` / stable)
 - **Rust Toolchain** (`cargo` / `rustc`)
 
-### 1. Build the Rust Core
-For **Windows**:
+### 1. Build the Rust Core Library (`musicmeta_core`)
+MusicMeta uses a native Rust core (`musicmeta_core`) accessed via `dart:ffi`. You must build the compiled library for your target platform:
+
+#### Windows Desktop (`musicmeta_core.dll`)
 ```bash
 cargo build --manifest-path rust/Cargo.toml --release
 cp rust/target/release/musicmeta_core.dll .
 cp rust/target/release/musicmeta_core.dll build/windows/x64/runner/Debug/
 ```
 
-### 2. Run the Flutter App (Windows Desktop)
+#### Android (`libmusicmeta_core.so`)
+To build for Android, compile via `cargo-ndk` for the target architectures (e.g., `arm64-v8a`, `armeabi-v7a`, `x86_64`) and place the `.so` files into `android/app/src/main/jniLibs/<abi>/`:
+```bash
+# Example using cargo-ndk:
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o android/app/src/main/jniLibs build --manifest-path rust/Cargo.toml --release
+```
+
+---
+
+### 2. Build and Run the App
+
+#### Windows Desktop (`.exe`)
 ```bash
 flutter run -d windows
+# Or build release executable:
+flutter build windows
 ```
+* **Executable location:** `build/windows/x64/runner/Release/musicmeta_app.exe` (or `Debug/`)
+
+#### Android (`.apk`)
+After placing the compiled `.so` binaries in `jniLibs`, build the APK:
+```bash
+flutter build apk --release
+```
+* **APK location:** `build/app/outputs/flutter-apk/app-release.apk`
 
 ### 3. Configuration
 - Open the **Settings** tab in the app.
