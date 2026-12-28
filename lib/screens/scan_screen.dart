@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path_provider/path_provider.dart';
 import '../ffi/musicmeta_bridge.dart';
+import '../services/ignored_files_store.dart';
 import 'file_detail_screen.dart';
 
 class ScanScreen extends StatefulWidget {
@@ -28,6 +29,7 @@ class ScanScreenState extends State<ScanScreen> {
   String _searchQuery = "";
   String _filterMode = "all"; // all, untagged, tagged
   String _sortBy = "path"; // path, title, artist
+  Set<String> _ignoredFiles = {};
 
   @override
   void initState() {
@@ -39,14 +41,128 @@ class ScanScreenState extends State<ScanScreen> {
   Future<void> _loadSavedDir() async {
     final prefs = await SharedPreferences.getInstance();
     final persistentDir = prefs.getString("saved_music_dir") ?? "";
-    if (persistentDir.isNotEmpty && savedDir.isEmpty) {
-      savedDir = persistentDir;
-    }
+    final ignored = await IgnoredFilesStore.load();
+    if (!mounted) return;
+    setState(() {
+      _ignoredFiles = ignored;
+      if (persistentDir.isNotEmpty && savedDir.isEmpty) {
+        savedDir = persistentDir;
+      }
+      if (cachedFiles.isNotEmpty) {
+        _statusMessage = _scanStatusMessage(cachedFiles.length);
+      }
+    });
     if (savedDir.isNotEmpty && cachedFiles.isEmpty) {
       _scanFolder(savedDir);
-    } else if (cachedFiles.isNotEmpty) {
-      _statusMessage = "Loaded ${cachedFiles.length} audio file(s) from cache.";
     }
+  }
+
+  String _scanStatusMessage(int total) {
+    final ignoredInScan = cachedFiles.where((f) => _ignoredFiles.contains(f["path"])).length;
+    if (ignoredInScan > 0) {
+      return "Found $total audio file(s) ($ignoredInScan ignored).";
+    }
+    return "Found $total audio file(s) ready for review.";
+  }
+
+  Future<void> _ignoreFile(String path, String label) async {
+    final updated = await IgnoredFilesStore.add(path);
+    if (!mounted) return;
+    setState(() {
+      _ignoredFiles = updated;
+      if (cachedFiles.isNotEmpty) {
+        _statusMessage = _scanStatusMessage(cachedFiles.length);
+      }
+    });
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('Ignored "$label"'),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () => _unignoreFile(path),
+          ),
+        ),
+      );
+  }
+
+  Future<void> _unignoreFile(String path) async {
+    final updated = await IgnoredFilesStore.remove(path);
+    if (!mounted) return;
+    setState(() {
+      _ignoredFiles = updated;
+      if (cachedFiles.isNotEmpty) {
+        _statusMessage = _scanStatusMessage(cachedFiles.length);
+      }
+    });
+  }
+
+  Future<void> _clearIgnoredFiles() async {
+    final updated = await IgnoredFilesStore.clear();
+    if (!mounted) return;
+    setState(() {
+      _ignoredFiles = updated;
+      if (cachedFiles.isNotEmpty) {
+        _statusMessage = _scanStatusMessage(cachedFiles.length);
+      }
+    });
+  }
+
+  Future<void> _showIgnoredFilesDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            final sorted = _ignoredFiles.toList()..sort();
+            return AlertDialog(
+              title: Text('Ignored Files (${sorted.length})'),
+              content: SizedBox(
+                width: 480,
+                height: 360,
+                child: sorted.isEmpty
+                    ? const Center(child: Text('No ignored files.'))
+                    : ListView.builder(
+                        itemCount: sorted.length,
+                        itemBuilder: (context, index) {
+                          final filePath = sorted[index];
+                          final name = filePath.split(RegExp(r'[/\\]')).last;
+                          return ListTile(
+                            dense: true,
+                            title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                            subtitle: Text(filePath, maxLines: 1, overflow: TextOverflow.ellipsis),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.restore),
+                              tooltip: 'Un-ignore',
+                              onPressed: () async {
+                                await _unignoreFile(filePath);
+                                setDialogState(() {});
+                              },
+                            ),
+                          );
+                        },
+                      ),
+              ),
+              actions: [
+                if (sorted.isNotEmpty)
+                  TextButton(
+                    onPressed: () async {
+                      await _clearIgnoredFiles();
+                      setDialogState(() {});
+                    },
+                    child: const Text('Un-ignore All'),
+                  ),
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: const Text('Close'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 
   Future<void> _pickFolder() async {
@@ -117,7 +233,7 @@ class ScanScreenState extends State<ScanScreen> {
         cachedFiles = [];
       } else {
         cachedFiles = res["files"] ?? [];
-        _statusMessage = "Found ${cachedFiles.length} audio file(s) ready for review.";
+        _statusMessage = _scanStatusMessage(cachedFiles.length);
       }
     });
   }
@@ -136,6 +252,11 @@ class ScanScreenState extends State<ScanScreen> {
 
   List<dynamic> get _filteredFiles {
     var list = cachedFiles.where((fileItem) {
+      final path = (fileItem["path"] ?? "").toString();
+      if (_ignoredFiles.contains(path)) {
+        return false;
+      }
+
       final relpath = (fileItem["relpath"] ?? "").toLowerCase();
       final tags = fileItem["tags"] ?? {};
       final title = (tags["title"] ?? "").toLowerCase();
@@ -186,6 +307,16 @@ class ScanScreenState extends State<ScanScreen> {
       appBar: AppBar(
         title: const Text('Local Music Scanner'),
         actions: [
+          IconButton(
+            icon: _ignoredFiles.isEmpty
+                ? const Icon(Icons.visibility_off_outlined)
+                : Badge.count(
+                    count: _ignoredFiles.length,
+                    child: const Icon(Icons.visibility_off_outlined),
+                  ),
+            onPressed: _showIgnoredFilesDialog,
+            tooltip: 'Ignored Files',
+          ),
           IconButton(
             icon: const Icon(Icons.refresh),
             onPressed: savedDir.isNotEmpty ? () => _scanFolder(savedDir) : null,
@@ -287,7 +418,17 @@ class ScanScreenState extends State<ScanScreen> {
                             leading: _leadingFor(fileItem),
                             title: Text(relpath, maxLines: 1, overflow: TextOverflow.ellipsis),
                             subtitle: Text(subtitle.isEmpty ? 'No existing metadata tags' : subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
-                            trailing: const Icon(Icons.chevron_right),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: const Icon(Icons.visibility_off_outlined),
+                                  tooltip: 'Ignore file',
+                                  onPressed: () => _ignoreFile(path, relpath),
+                                ),
+                                const Icon(Icons.chevron_right),
+                              ],
+                            ),
                             onTap: () async {
                               final prefs = await SharedPreferences.getInstance();
                               final appKey = prefs.getString("acoustid_app_key") ?? "";
@@ -310,6 +451,14 @@ class ScanScreenState extends State<ScanScreen> {
                                   ),
                                 ),
                               );
+                              final updatedIgnored = await IgnoredFilesStore.load();
+                              if (!mounted) return;
+                              setState(() {
+                                _ignoredFiles = updatedIgnored;
+                                if (cachedFiles.isNotEmpty) {
+                                  _statusMessage = _scanStatusMessage(cachedFiles.length);
+                                }
+                              });
                               if (applied == true) {
                                 await _refreshFile(path);
                               }

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import '../ffi/musicmeta_bridge.dart';
+import '../services/ignored_files_store.dart';
 
 class FileDetailScreen extends StatefulWidget {
   final String filePath;
@@ -157,6 +158,16 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
     }
   }
 
+  Future<void> _ignoreFile() async {
+    await IgnoredFilesStore.add(widget.filePath);
+    if (!mounted) return;
+    final filename = widget.filePath.split(RegExp(r'[/\\]')).last;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text('Ignored "$filename"')));
+    Navigator.pop(context, false);
+  }
+
   Map<String, dynamic>? _selectedCandidate() {
     final list = _proposal?["candidates"] as List?;
     if (list == null || list.isEmpty || _selectedIndex >= list.length) return null;
@@ -227,6 +238,13 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
     return Scaffold(
       appBar: AppBar(
         title: Text(filename, maxLines: 1, overflow: TextOverflow.ellipsis),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.visibility_off_outlined),
+            tooltip: 'Ignore file',
+            onPressed: _isApplying ? null : _ignoreFile,
+          ),
+        ],
       ),
       body: _isLoading
           ? const Center(
@@ -256,6 +274,12 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
                           onPressed: _checkAndProcess,
                           icon: const Icon(Icons.refresh),
                           label: const Text('Retry'),
+                        ),
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          onPressed: _ignoreFile,
+                          icon: const Icon(Icons.visibility_off_outlined),
+                          label: const Text('Ignore File'),
                         ),
                       ],
                     ),
