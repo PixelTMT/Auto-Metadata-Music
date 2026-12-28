@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/cache_store.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -13,11 +14,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _userKeyController = TextEditingController();
   final _userAgentController = TextEditingController();
   bool _saved = false;
+  int _cacheSizeBytes = 0;
+  bool _isDeletingCache = false;
 
   @override
   void initState() {
     super.initState();
     _loadSettings();
+    _refreshCacheSize();
   }
 
   Future<void> _loadSettings() async {
@@ -40,6 +44,55 @@ class _SettingsScreenState extends State<SettingsScreen> {
     Future.delayed(const Duration(seconds: 2), () {
       if (mounted) setState(() => _saved = false);
     });
+  }
+
+  Future<void> _refreshCacheSize() async {
+    final size = await CacheStore.sizeBytes();
+    if (!mounted) return;
+    setState(() => _cacheSizeBytes = size);
+  }
+
+  String _formatBytes(int bytes) {
+    if (bytes <= 0) return 'Empty (0 B)';
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  Future<void> _confirmDeleteCache() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete Cache?'),
+        content: const Text(
+          'This clears cached audio fingerprints, AcoustID, and MusicBrainz lookups. '
+          'Next match will re-query online sources.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _isDeletingCache = true);
+    final deleted = await CacheStore.delete();
+    await _refreshCacheSize();
+    if (!mounted) return;
+    setState(() => _isDeletingCache = false);
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text(deleted ? 'Cache deleted.' : 'Cache was already empty.')),
+      );
   }
 
   @override
@@ -102,6 +155,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
           ],
+          const SizedBox(height: 32),
+          const Divider(),
+          const SizedBox(height: 16),
+          const Text(
+            'Cache',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Cached fingerprints, AcoustID, and MusicBrainz lookups: ${_formatBytes(_cacheSizeBytes)}',
+            style: const TextStyle(color: Colors.grey, fontSize: 13),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: (_isDeletingCache || _cacheSizeBytes == 0) ? null : _confirmDeleteCache,
+            icon: const Icon(Icons.delete_outline),
+            label: Text(_isDeletingCache ? 'Deleting Cache...' : 'Delete Cache'),
+          ),
         ],
       ),
     );

@@ -1,12 +1,11 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:path_provider/path_provider.dart';
 import '../ffi/musicmeta_bridge.dart';
 import '../models/bulk_match_item.dart';
+import '../services/cache_store.dart';
 import '../services/ignored_files_store.dart';
 import 'bulk_match_screen.dart';
 import 'file_detail_screen.dart';
@@ -29,7 +28,7 @@ class ScanScreenState extends State<ScanScreen> {
   late MusicMetaBridge _bridge;
 
   String _searchQuery = "";
-  String _filterMode = "all"; // all, untagged, tagged
+  String _filterMode = "all"; // all, untagged, tagged, no_cover
   String _sortBy = "path"; // path, title, artist
   Set<String> _ignoredFiles = {};
 
@@ -188,18 +187,7 @@ class ScanScreenState extends State<ScanScreen> {
     });
   }
 
-  Future<String> _resolveCachePath() async {
-    try {
-      final supportDir = await getApplicationSupportDirectory();
-      return "${supportDir.path}/.musicmeta/cache.json";
-    } catch (_) {
-      final appData = Platform.environment['APPDATA'];
-      if (appData != null && appData.isNotEmpty) {
-        return "$appData/MusicMeta/.musicmeta/cache.json";
-      }
-      return "${Directory.systemTemp.path}/MusicMeta/.musicmeta/cache.json";
-    }
-  }
+  Future<String> _resolveCachePath() => CacheStore.resolvePath();
 
   Widget _leadingFor(Map<String, dynamic> fileItem) {
     const icon = Icon(Icons.audio_file, color: Colors.deepPurpleAccent);
@@ -411,6 +399,8 @@ class ScanScreenState extends State<ScanScreen> {
         if (title.isNotEmpty || artist.isNotEmpty) return false;
       } else if (_filterMode == "tagged") {
         if (title.isEmpty && artist.isEmpty) return false;
+      } else if (_filterMode == "no_cover") {
+        if (fileItem["has_cover"] == true) return false;
       }
       return true;
     }).toList();
@@ -526,6 +516,7 @@ class ScanScreenState extends State<ScanScreen> {
                         DropdownMenuItem(value: 'all', child: Text('All')),
                         DropdownMenuItem(value: 'untagged', child: Text('Untagged')),
                         DropdownMenuItem(value: 'tagged', child: Text('Partially Tagged')),
+                        DropdownMenuItem(value: 'no_cover', child: Text('No Cover Art')),
                       ],
                       onChanged: (val) => setState(() => _filterMode = val ?? 'all'),
                     ),
@@ -543,6 +534,14 @@ class ScanScreenState extends State<ScanScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(_statusMessage, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                if (_filterMode == 'no_cover' && skipTagged)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 2),
+                    child: Text(
+                      'Tip: uncheck "Skip fully tagged" above to include tagged files missing cover art.',
+                      style: TextStyle(color: Colors.amber, fontSize: 12),
+                    ),
+                  ),
               ],
             ),
           ),

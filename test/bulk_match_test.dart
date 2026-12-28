@@ -169,5 +169,25 @@ void main() {
       expect(item.alternateCoverCandidateIndex, isNull);
       expect(item.isEligibleForApply(ApplyThreshold.highOnly), isTrue);
     });
+
+    test('no_cover filter matches missing cover and cover warnings', () {
+      final noCover = BulkMatchItem(
+        fileItem: {'path': '/music/a.mp3', 'relpath': 'a.mp3', 'has_cover': false},
+      );
+      final withCover = BulkMatchItem(
+        fileItem: {'path': '/music/b.mp3', 'relpath': 'b.mp3', 'has_cover': true},
+      );
+      final timedOut = BulkMatchItem(
+        fileItem: {'path': '/music/c.mp3', 'relpath': 'c.mp3', 'has_cover': true},
+        coverWarning: 'error sending request for url (https://coverartarchive.org/release/x/front-500): error trying to connect: operation timed out',
+      );
+
+      expect(noCover.matchesFilter('no_cover'), isTrue);
+      expect(withCover.matchesFilter('no_cover'), isFalse);
+      expect(timedOut.matchesFilter('no_cover'), isTrue);
+
+      noCover.hasCover = true;
+      expect(noCover.matchesFilter('no_cover'), isFalse);
+    });
   });
 }

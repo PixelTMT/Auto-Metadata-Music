@@ -60,7 +60,7 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
   int _applyTotal = 0;
   int _applyDone = 0;
 
-  String _confidenceFilter = 'all'; // all, high, medium, low, none
+  String _confidenceFilter = 'all'; // all, high, medium, low, none, no_cover
   ApplyThreshold _threshold = ApplyThreshold.highOnly;
   bool _noCover = false;
 
@@ -309,6 +309,9 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
         setState(() {
           item.applied = true;
           item.applyError = null;
+          if (!_noCover && !hasCoverWarn) {
+            item.hasCover = true;
+          }
           item.coverWarning = hasCoverWarn
               ? (coverErr != null && coverErr.isNotEmpty
                   ? coverErr
@@ -819,24 +822,12 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
 
   int _countForFilter(String filter) {
     if (filter == 'all') return _items.length;
-    if (filter == 'none') {
-      return _items
-          .where((i) => i.errorMessage != null || i.applyError != null || i.confidence == 'none')
-          .length;
-    }
-    return _items.where((i) => i.errorMessage == null && i.confidence == filter).length;
+    return _items.where((i) => i.matchesFilter(filter)).length;
   }
 
   List<BulkMatchItem> get _filteredItems {
     if (_confidenceFilter == 'all') return _items;
-    if (_confidenceFilter == 'none') {
-      return _items
-          .where((i) => i.errorMessage != null || i.applyError != null || i.confidence == 'none')
-          .toList();
-    }
-    return _items
-        .where((i) => i.errorMessage == null && i.confidence == _confidenceFilter)
-        .toList();
+    return _items.where((i) => i.matchesFilter(_confidenceFilter)).toList();
   }
 
   Widget _confidenceChip(BulkMatchItem item) {
@@ -1005,6 +996,7 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
                     ('medium', 'Medium'),
                     ('low', 'Low'),
                     ('none', 'None/Err'),
+                    ('no_cover', 'No Cover'),
                   ])
                     Padding(
                       padding: const EdgeInsets.only(right: 8),

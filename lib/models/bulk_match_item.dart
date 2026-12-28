@@ -42,6 +42,7 @@ class BulkMatchItem {
   bool included;
   bool ignored;
   bool applied;
+  bool hasCover;
   bool isRetrying;
   String? applyError;
   String? coverWarning;
@@ -55,11 +56,13 @@ class BulkMatchItem {
     bool? included,
     this.ignored = false,
     this.applied = false,
+    bool? hasCover,
     this.isRetrying = false,
     this.applyError,
     this.coverWarning,
     this.alternateCoverCandidateIndex,
-  }) : included = included ?? _defaultIncluded(proposal);
+  })  : included = included ?? _defaultIncluded(proposal),
+        hasCover = hasCover ?? (fileItem['has_cover'] == true);
 
   static bool _defaultIncluded(Map<String, dynamic>? proposal) {
     if (proposal == null) return false;
@@ -114,6 +117,19 @@ class BulkMatchItem {
       errorMessage == null &&
       selectedFields.isNotEmpty &&
       (confidence == 'high' || confidence == 'medium' || confidence == 'low');
+
+  bool get missingCover => coverWarning != null || !hasCover;
+
+  bool matchesFilter(String filter) {
+    if (filter == 'all') return true;
+    if (filter == 'none') {
+      return errorMessage != null || applyError != null || confidence == 'none';
+    }
+    if (filter == 'no_cover') {
+      return missingCover;
+    }
+    return errorMessage == null && confidence == filter;
+  }
 
   void setProposal(Map<String, dynamic> res, {bool repairNeeded = false}) {
     proposal = res;
