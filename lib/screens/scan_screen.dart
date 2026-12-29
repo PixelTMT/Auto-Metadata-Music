@@ -102,6 +102,8 @@ class ScanScreenState extends State<ScanScreen> {
   String _searchQuery = "";
   String _filterMode = "all"; // all, untagged, tagged, no_cover
   String _sortBy = "path"; // path, title, artist
+  bool _filtersExpanded = true;
+  final TextEditingController _searchController = TextEditingController();
   Set<String> _ignoredFiles = {};
   bool _isSelectionMode = false;
   final Set<String> _selectedPaths = {};
@@ -111,6 +113,12 @@ class ScanScreenState extends State<ScanScreen> {
     super.initState();
     _bridge = MusicMetaBridge();
     _loadSavedDir();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadSavedDir() async {
@@ -870,6 +878,8 @@ class ScanScreenState extends State<ScanScreen> {
   @override
   Widget build(BuildContext context) {
     final filtered = _filteredFiles;
+    final hasActiveFilters =
+        _searchQuery.trim().isNotEmpty || _filterMode != 'all' || _sortBy != 'path';
     final filteredPaths = filtered.map((f) => (f["path"] ?? "").toString()).where((p) => p.isNotEmpty).toList();
     final allVisibleSelected = filteredPaths.isNotEmpty && filteredPaths.every(_selectedPaths.contains);
 
@@ -929,7 +939,7 @@ class ScanScreenState extends State<ScanScreen> {
         children: [
           if (_isSyncing) const LinearProgressIndicator(minHeight: 2),
           Padding(
-            padding: const EdgeInsets.all(12.0),
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -954,76 +964,156 @@ class ScanScreenState extends State<ScanScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Checkbox(
-                      value: skipTagged,
-                      onChanged: (val) async {
-                        final next = val ?? true;
-                        setState(() {
-                          skipTagged = next;
-                        });
-                        final prefs = await SharedPreferences.getInstance();
-                        await prefs.setBool(_skipTaggedPrefKey, next);
-                      },
+                const SizedBox(height: 6),
+                InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => setState(() => _filtersExpanded = !_filtersExpanded),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.tune,
+                          size: 18,
+                          color: hasActiveFilters
+                              ? Theme.of(context).colorScheme.primary
+                              : Colors.grey,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Filters & Sort',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w500,
+                            color: hasActiveFilters
+                                ? Theme.of(context).colorScheme.primary
+                                : null,
+                          ),
+                        ),
+                        if (hasActiveFilters) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              color: Theme.of(context).colorScheme.primary,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(width: 2),
+                        Icon(
+                          _filtersExpanded ? Icons.expand_less : Icons.expand_more,
+                          size: 20,
+                        ),
+                        const Spacer(),
+                        Text(
+                          '${filtered.length} shown',
+                          style: const TextStyle(color: Colors.grey, fontSize: 13),
+                        ),
+                      ],
                     ),
-                    const Text('Skip fully tagged (Title + Artist)'),
-                    const Spacer(),
-                    Text('${filtered.length} shown', style: const TextStyle(color: Colors.grey)),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  decoration: const InputDecoration(
-                    hintText: 'Search filename, title, artist...',
-                    prefixIcon: Icon(Icons.search),
-                    isDense: true,
-                    border: OutlineInputBorder(),
                   ),
-                  onChanged: (val) => setState(() => _searchQuery = val),
                 ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButton<String>(
-                        isExpanded: true,
-                        value: _filterMode,
-                        items: const [
-                          DropdownMenuItem(value: 'all', child: Text('All')),
-                          DropdownMenuItem(value: 'untagged', child: Text('Untagged')),
-                          DropdownMenuItem(value: 'tagged', child: Text('Partially Tagged')),
-                          DropdownMenuItem(value: 'no_cover', child: Text('No Cover Art')),
-                        ],
-                        onChanged: (val) => setState(() => _filterMode = val ?? 'all'),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: DropdownButton<String>(
-                        isExpanded: true,
-                        value: _sortBy,
-                        items: const [
-                          DropdownMenuItem(value: 'path', child: Text('Sort: File')),
-                          DropdownMenuItem(value: 'title', child: Text('Sort: Title')),
-                          DropdownMenuItem(value: 'artist', child: Text('Sort: Artist')),
-                        ],
-                        onChanged: (val) => setState(() => _sortBy = val ?? 'path'),
-                      ),
-                    ),
-                  ],
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeInOut,
+                  alignment: Alignment.topCenter,
+                  child: _filtersExpanded
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                Checkbox(
+                                  value: skipTagged,
+                                  onChanged: (val) async {
+                                    final next = val ?? true;
+                                    setState(() {
+                                      skipTagged = next;
+                                    });
+                                    final prefs = await SharedPreferences.getInstance();
+                                    await prefs.setBool(_skipTaggedPrefKey, next);
+                                  },
+                                ),
+                                const Expanded(
+                                  child: Text(
+                                    'Skip fully tagged (Title + Artist)',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            TextField(
+                              controller: _searchController,
+                              decoration: InputDecoration(
+                                hintText: 'Search filename, title, artist...',
+                                prefixIcon: const Icon(Icons.search),
+                                suffixIcon: _searchQuery.isEmpty
+                                    ? null
+                                    : IconButton(
+                                        icon: const Icon(Icons.clear),
+                                        tooltip: 'Clear search',
+                                        onPressed: () {
+                                          _searchController.clear();
+                                          setState(() => _searchQuery = "");
+                                        },
+                                      ),
+                                isDense: true,
+                                border: const OutlineInputBorder(),
+                              ),
+                              onChanged: (val) => setState(() => _searchQuery = val),
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: DropdownButton<String>(
+                                    isExpanded: true,
+                                    value: _filterMode,
+                                    items: const [
+                                      DropdownMenuItem(value: 'all', child: Text('All')),
+                                      DropdownMenuItem(value: 'untagged', child: Text('Untagged')),
+                                      DropdownMenuItem(value: 'tagged', child: Text('Partially Tagged')),
+                                      DropdownMenuItem(value: 'no_cover', child: Text('No Cover Art')),
+                                    ],
+                                    onChanged: (val) => setState(() => _filterMode = val ?? 'all'),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: DropdownButton<String>(
+                                    isExpanded: true,
+                                    value: _sortBy,
+                                    items: const [
+                                      DropdownMenuItem(value: 'path', child: Text('Sort: File')),
+                                      DropdownMenuItem(value: 'title', child: Text('Sort: Title')),
+                                      DropdownMenuItem(value: 'artist', child: Text('Sort: Artist')),
+                                    ],
+                                    onChanged: (val) => setState(() => _sortBy = val ?? 'path'),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (_filterMode == 'no_cover' && skipTagged)
+                              const Padding(
+                                padding: EdgeInsets.only(top: 4),
+                                child: Text(
+                                  'Tip: uncheck "Skip fully tagged" above to include tagged files missing cover art.',
+                                  style: TextStyle(color: Colors.amber, fontSize: 12),
+                                ),
+                              ),
+                          ],
+                        )
+                      : const SizedBox.shrink(),
                 ),
                 const SizedBox(height: 4),
-                Text(_statusMessage, style: const TextStyle(color: Colors.grey, fontSize: 12)),
-                if (_filterMode == 'no_cover' && skipTagged)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 2),
-                    child: Text(
-                      'Tip: uncheck "Skip fully tagged" above to include tagged files missing cover art.',
-                      style: TextStyle(color: Colors.amber, fontSize: 12),
-                    ),
-                  ),
+                Text(
+                  _statusMessage,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.grey, fontSize: 12),
+                ),
               ],
             ),
           ),

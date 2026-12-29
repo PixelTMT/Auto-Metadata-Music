@@ -67,6 +67,8 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
 
   String _confidenceFilter = 'all'; // all, high, medium, low, none, no_cover
   String _searchQuery = '';
+  bool _filtersExpanded = true;
+  final TextEditingController _searchController = TextEditingController();
   bool _isSelectionMode = false;
   final Set<String> _selectedPaths = {};
   ApplyThreshold _threshold = ApplyThreshold.highOnly;
@@ -77,6 +79,12 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
     super.initState();
     _ignoredPaths = Set<String>.from(widget.initialIgnoredPaths);
     _runMatching();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<void> _runWorkerPool<T>(
@@ -922,6 +930,8 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
   @override
   Widget build(BuildContext context) {
     final visible = _filteredItems;
+    final hasActiveFilters =
+        _searchQuery.trim().isNotEmpty || _confidenceFilter != 'all';
     final visiblePaths = visible.map((i) => i.path).toList();
     final allVisibleSelected =
         visiblePaths.isNotEmpty && visiblePaths.every(_selectedPaths.contains);
@@ -1072,70 +1082,145 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
                 ),
               ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      decoration: const InputDecoration(
-                        hintText: 'Search filename, title, artist, album...',
-                        prefixIcon: Icon(Icons.search),
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                      onChanged: (val) => setState(() => _searchQuery = val),
-                    ),
-                  ),
-                  if (!_isSelectionMode && eligibleVisible.isNotEmpty) ...[
-                    const SizedBox(width: 8),
-                    TextButton.icon(
-                      onPressed: _isApplying
-                          ? null
-                          : () {
-                              setState(() {
-                                final targetValue = !allEligibleVisibleIncluded;
-                                for (final item in eligibleVisible) {
-                                  item.included = targetValue;
-                                }
-                              });
-                            },
-                      icon: Icon(
-                        allEligibleVisibleIncluded
-                            ? Icons.check_box_outline_blank
-                            : Icons.check_box,
+              padding: const EdgeInsets.fromLTRB(12, 2, 12, 2),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => setState(() => _filtersExpanded = !_filtersExpanded),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.tune,
                         size: 18,
+                        color: hasActiveFilters
+                            ? Theme.of(context).colorScheme.primary
+                            : Colors.grey,
                       ),
-                      label: Text(
-                        allEligibleVisibleIncluded ? 'Deselect' : 'Select All',
+                      const SizedBox(width: 6),
+                      Text(
+                        'Search & Filters',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w500,
+                          color: hasActiveFilters
+                              ? Theme.of(context).colorScheme.primary
+                              : null,
+                        ),
                       ),
-                    ),
-                  ],
-                ],
+                      if (hasActiveFilters) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: Theme.of(context).colorScheme.primary,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: 2),
+                      Icon(
+                        _filtersExpanded ? Icons.expand_less : Icons.expand_more,
+                        size: 20,
+                      ),
+                      const Spacer(),
+                      Text(
+                        '${visible.length} shown',
+                        style: const TextStyle(color: Colors.grey, fontSize: 13),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Row(
-                children: [
-                  for (final entry in const [
-                    ('all', 'All'),
-                    ('high', 'High'),
-                    ('medium', 'Medium'),
-                    ('low', 'Low'),
-                    ('none', 'None/Err'),
-                    ('no_cover', 'No Cover'),
-                  ])
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: FilterChip(
-                        label: Text('${entry.$2} (${_countForFilter(entry.$1)})'),
-                        selected: _confidenceFilter == entry.$1,
-                        onSelected: (_) => setState(() => _confidenceFilter = entry.$1),
-                      ),
-                    ),
-                ],
-              ),
+            AnimatedSize(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeInOut,
+              alignment: Alignment.topCenter,
+              child: _filtersExpanded
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: _searchController,
+                                  decoration: InputDecoration(
+                                    hintText: 'Search filename, title, artist, album...',
+                                    prefixIcon: const Icon(Icons.search),
+                                    suffixIcon: _searchQuery.isEmpty
+                                        ? null
+                                        : IconButton(
+                                            icon: const Icon(Icons.clear),
+                                            tooltip: 'Clear search',
+                                            onPressed: () {
+                                              _searchController.clear();
+                                              setState(() => _searchQuery = '');
+                                            },
+                                          ),
+                                    isDense: true,
+                                    border: const OutlineInputBorder(),
+                                  ),
+                                  onChanged: (val) => setState(() => _searchQuery = val),
+                                ),
+                              ),
+                              if (!_isSelectionMode && eligibleVisible.isNotEmpty) ...[
+                                const SizedBox(width: 8),
+                                TextButton.icon(
+                                  onPressed: _isApplying
+                                      ? null
+                                      : () {
+                                          setState(() {
+                                            final targetValue = !allEligibleVisibleIncluded;
+                                            for (final item in eligibleVisible) {
+                                              item.included = targetValue;
+                                            }
+                                          });
+                                        },
+                                  icon: Icon(
+                                    allEligibleVisibleIncluded
+                                        ? Icons.check_box_outline_blank
+                                        : Icons.check_box,
+                                    size: 18,
+                                  ),
+                                  label: Text(
+                                    allEligibleVisibleIncluded ? 'Deselect' : 'Select All',
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          child: Row(
+                            children: [
+                              for (final entry in const [
+                                ('all', 'All'),
+                                ('high', 'High'),
+                                ('medium', 'Medium'),
+                                ('low', 'Low'),
+                                ('none', 'None/Err'),
+                                ('no_cover', 'No Cover'),
+                              ])
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: FilterChip(
+                                    label: Text('${entry.$2} (${_countForFilter(entry.$1)})'),
+                                    selected: _confidenceFilter == entry.$1,
+                                    onSelected: (_) => setState(() => _confidenceFilter = entry.$1),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    )
+                  : const SizedBox.shrink(),
             ),
             const Divider(height: 1),
             Expanded(
