@@ -253,13 +253,19 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
       ),
       body: _isLoading
           ? const Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  CircularProgressIndicator(),
-                  SizedBox(height: 16),
-                  Text('Analyzing audio fingerprint & querying MusicBrainz...'),
-                ],
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 24),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    CircularProgressIndicator(),
+                    SizedBox(height: 16),
+                    Text(
+                      'Analyzing audio fingerprint & querying MusicBrainz...',
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
               ),
             )
           : _errorMessage.isNotEmpty
@@ -321,18 +327,22 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
                       ),
                       const SizedBox(height: 16),
                     ],
-                    Row(
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        const Text('Confidence: ', style: TextStyle(fontWeight: FontWeight.bold)),
+                        const Text('Confidence:', style: TextStyle(fontWeight: FontWeight.bold)),
                         Chip(
                           label: Text((_proposal?["confidence"] ?? "none").toString().toUpperCase()),
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           backgroundColor: _proposal?["confidence"] == "high"
                               ? Colors.green.shade800
                               : _proposal?["confidence"] == "medium"
                                   ? Colors.amber.shade800
                                   : Colors.red.shade800,
                         ),
-                        const SizedBox(width: 8),
                         Text('Source: ${_proposal?["source"] ?? "unknown"}', style: const TextStyle(color: Colors.grey)),
                       ],
                     ),
@@ -344,21 +354,35 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
                     Card(
                       child: Padding(
                         padding: const EdgeInsets.all(12.0),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            ..._currentFields().entries.map((e) {
-                              return Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 4.0),
-                                child: Row(
-                                  children: [
-                                    SizedBox(width: 110, child: Text(e.key, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.purpleAccent))),
-                                    Expanded(child: Text('${e.value}')),
-                                  ],
-                                ),
-                              );
-                            }),
-                          ],
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final stackRows = constraints.maxWidth < 340;
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                ..._currentFields().entries.map((e) {
+                                  return Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 4.0),
+                                    child: stackRows
+                                        ? Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(e.key, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.purpleAccent)),
+                                              const SizedBox(height: 2),
+                                              Text('${e.value}'),
+                                            ],
+                                          )
+                                        : Row(
+                                            children: [
+                                              SizedBox(width: 110, child: Text(e.key, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.purpleAccent))),
+                                              Expanded(child: Text('${e.value}')),
+                                            ],
+                                          ),
+                                  );
+                                }),
+                              ],
+                            );
+                          },
                         ),
                       ),
                     ),
@@ -368,25 +392,40 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
                     Card(
                       child: Padding(
                         padding: const EdgeInsets.all(12.0),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (_currentChanges().isEmpty)
-                              const Text('No tag changes needed (already matches or empty existing).', style: TextStyle(color: Colors.grey))
-                            else
-                              ..._currentChanges().entries.map((e) {
-                                final change = e.value as Map<String, dynamic>;
-                                return Padding(
-                                  padding: const EdgeInsets.symmetric(vertical: 4.0),
-                                  child: Row(
-                                    children: [
-                                      SizedBox(width: 110, child: Text(e.key, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blueAccent))),
-                                      Expanded(child: Text('${change["old"] ?? "—"}  ➔  ${change["new"] ?? "—"}')),
-                                    ],
-                                  ),
-                                );
-                                }),
-                          ],
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final stackRows = constraints.maxWidth < 340;
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (_currentChanges().isEmpty)
+                                  const Text('No tag changes needed (already matches or empty existing).', style: TextStyle(color: Colors.grey))
+                                else
+                                  ..._currentChanges().entries.map((e) {
+                                    final change = e.value as Map<String, dynamic>;
+                                    final diffText = '${change["old"] ?? "—"}  ➔  ${change["new"] ?? "—"}';
+                                    return Padding(
+                                      padding: const EdgeInsets.symmetric(vertical: 4.0),
+                                      child: stackRows
+                                          ? Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                Text(e.key, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blueAccent)),
+                                                const SizedBox(height: 2),
+                                                Text(diffText),
+                                              ],
+                                            )
+                                          : Row(
+                                              children: [
+                                                SizedBox(width: 110, child: Text(e.key, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blueAccent))),
+                                                Expanded(child: Text(diffText)),
+                                              ],
+                                            ),
+                                    );
+                                  }),
+                              ],
+                            );
+                          },
                         ),
                       ),
                     ),

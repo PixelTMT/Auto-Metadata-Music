@@ -258,7 +258,7 @@ class ScanScreenState extends State<ScanScreen> {
               title: Text('Ignored Files (${sorted.length})'),
               content: SizedBox(
                 width: 480,
-                height: 400,
+                height: 360,
                 child: sorted.isEmpty
                     ? const Center(child: Text('No ignored files.'))
                     : Column(
@@ -274,7 +274,11 @@ class ScanScreenState extends State<ScanScreen> {
                                 setDialogState(() => dialogSearch = val),
                           ),
                           const SizedBox(height: 8),
-                          Row(
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               TextButton.icon(
                                 onPressed: filteredIgnored.isEmpty
@@ -302,7 +306,6 @@ class ScanScreenState extends State<ScanScreen> {
                                       : 'Select All (${filteredIgnored.length})',
                                 ),
                               ),
-                              const Spacer(),
                               if (selectedInDialog.isNotEmpty)
                                 FilledButton.tonalIcon(
                                   onPressed: () async {
@@ -336,6 +339,9 @@ class ScanScreenState extends State<ScanScreen> {
                                           selectedInDialog.contains(filePath);
                                       return ListTile(
                                         dense: true,
+                                        visualDensity: VisualDensity.compact,
+                                        contentPadding: EdgeInsets.zero,
+                                        horizontalTitleGap: 8,
                                         leading: Checkbox(
                                           value: checked,
                                           onChanged: (val) {
@@ -695,76 +701,87 @@ class ScanScreenState extends State<ScanScreen> {
                 title: const Text('Bulk Match Options'),
                 content: SizedBox(
                   width: 440,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        value: ignoreIgnoredFiles,
-                        title: const Text('Ignore files in ignore list'),
-                        subtitle: Text('${_ignoredFiles.length} ignored file(s)'),
-                        onChanged: (val) =>
-                            setDialogState(() => ignoreIgnoredFiles = val ?? true),
-                      ),
-                      CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        value: ignoreAlreadyTagged,
-                        title: const Text('Ignore already tagged files (Title + Artist)'),
-                        subtitle: const Text('Uses cached scan data (no rescan needed)'),
-                        onChanged: (val) =>
-                            setDialogState(() => ignoreAlreadyTagged = val ?? true),
-                      ),
-                      const SizedBox(height: 8),
-                      SegmentedButton<bool>(
-                        segments: const [
-                          ButtonSegment<bool>(
-                            value: true,
-                            label: Text('Match first N'),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: ignoreIgnoredFiles,
+                          title: const Text('Ignore files in ignore list'),
+                          subtitle: Text('${_ignoredFiles.length} ignored file(s)'),
+                          onChanged: (val) =>
+                              setDialogState(() => ignoreIgnoredFiles = val ?? true),
+                        ),
+                        CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: ignoreAlreadyTagged,
+                          title: const Text('Ignore already tagged files (Title + Artist)'),
+                          subtitle: const Text('Uses cached scan data (no rescan needed)'),
+                          onChanged: (val) =>
+                              setDialogState(() => ignoreAlreadyTagged = val ?? true),
+                        ),
+                        const SizedBox(height: 8),
+                        SegmentedButton<bool>(
+                          style: SegmentedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
                           ),
-                          ButtonSegment<bool>(
-                            value: false,
-                            label: Text('Match all'),
+                          segments: const [
+                            ButtonSegment<bool>(
+                              value: true,
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text('Match first N'),
+                              ),
+                            ),
+                            ButtonSegment<bool>(
+                              value: false,
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text('Match all'),
+                              ),
+                            ),
+                          ],
+                          selected: {limitToBatch},
+                          onSelectionChanged: (selection) =>
+                              setDialogState(() => limitToBatch = selection.first),
+                        ),
+                        if (limitToBatch) ...[
+                          const SizedBox(height: 10),
+                          TextField(
+                            controller: batchSizeController,
+                            keyboardType: TextInputType.number,
+                            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                            decoration: InputDecoration(
+                              labelText: 'Number of files to match first',
+                              isDense: true,
+                              border: const OutlineInputBorder(),
+                              errorText: isLimitValid
+                                  ? null
+                                  : 'Enter a number greater than 0',
+                            ),
+                            onChanged: (_) => setDialogState(() {}),
                           ),
                         ],
-                        selected: {limitToBatch},
-                        onSelectionChanged: (selection) =>
-                            setDialogState(() => limitToBatch = selection.first),
-                      ),
-                      if (limitToBatch) ...[
-                        const SizedBox(height: 10),
-                        TextField(
-                          controller: batchSizeController,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                          decoration: InputDecoration(
-                            labelText: 'Number of files to match first',
-                            isDense: true,
-                            border: const OutlineInputBorder(),
-                            errorText: isLimitValid
-                                ? null
-                                : 'Enter a number greater than 0',
+                        const SizedBox(height: 8),
+                        Text(
+                          !isLimitValid
+                              ? 'Enter how many files to match first.'
+                              : (limitToBatch
+                                  ? '$matchedCount of $totalEligible file(s) will be matched (cached results reused).'
+                                  : '$totalEligible file(s) will be matched (cached results reused).'),
+                          style: const TextStyle(fontSize: 13, color: Colors.grey),
+                        ),
+                        if (appKey.trim().isEmpty) ...[
+                          const SizedBox(height: 10),
+                          const Text(
+                            'Warning: AcoustID App Key is not set in Settings.',
+                            style: TextStyle(fontSize: 13, color: Colors.amber),
                           ),
-                          onChanged: (_) => setDialogState(() {}),
-                        ),
+                        ],
                       ],
-                      const SizedBox(height: 8),
-                      Text(
-                        !isLimitValid
-                            ? 'Enter how many files to match first.'
-                            : (limitToBatch
-                                ? '$matchedCount of $totalEligible file(s) will be matched (cached results reused).'
-                                : '$totalEligible file(s) will be matched (cached results reused).'),
-                        style: const TextStyle(fontSize: 13, color: Colors.grey),
-                      ),
-                      if (appKey.trim().isEmpty) ...[
-                        const SizedBox(height: 10),
-                        const Text(
-                          'Warning: AcoustID App Key is not set in Settings.',
-                          style: TextStyle(fontSize: 13, color: Colors.amber),
-                        ),
-                      ],
-                    ],
+                    ),
                   ),
                 ),
                 actions: [
@@ -875,6 +892,8 @@ class ScanScreenState extends State<ScanScreen> {
     });
   }
 
+  static const double _narrowBreakpoint = 380;
+
   @override
   Widget build(BuildContext context) {
     final filtered = _filteredFiles;
@@ -882,6 +901,7 @@ class ScanScreenState extends State<ScanScreen> {
         _searchQuery.trim().isNotEmpty || _filterMode != 'all' || _sortBy != 'path';
     final filteredPaths = filtered.map((f) => (f["path"] ?? "").toString()).where((p) => p.isNotEmpty).toList();
     final allVisibleSelected = filteredPaths.isNotEmpty && filteredPaths.every(_selectedPaths.contains);
+    final isNarrowScreen = MediaQuery.sizeOf(context).width < _narrowBreakpoint;
 
     return Scaffold(
       appBar: _isSelectionMode
@@ -893,21 +913,38 @@ class ScanScreenState extends State<ScanScreen> {
               ),
               title: Text('${_selectedPaths.length} selected'),
               actions: [
-                TextButton.icon(
-                  onPressed: filteredPaths.isEmpty
-                      ? null
-                      : () {
-                          setState(() {
-                            if (allVisibleSelected) {
-                              _selectedPaths.removeAll(filteredPaths);
-                            } else {
-                              _selectedPaths.addAll(filteredPaths);
-                            }
-                          });
-                        },
-                  icon: Icon(allVisibleSelected ? Icons.deselect : Icons.select_all),
-                  label: Text(allVisibleSelected ? 'Clear' : 'Select All'),
-                ),
+                if (isNarrowScreen)
+                  IconButton(
+                    onPressed: filteredPaths.isEmpty
+                        ? null
+                        : () {
+                            setState(() {
+                              if (allVisibleSelected) {
+                                _selectedPaths.removeAll(filteredPaths);
+                              } else {
+                                _selectedPaths.addAll(filteredPaths);
+                              }
+                            });
+                          },
+                    icon: Icon(allVisibleSelected ? Icons.deselect : Icons.select_all),
+                    tooltip: allVisibleSelected ? 'Clear' : 'Select All',
+                  )
+                else
+                  TextButton.icon(
+                    onPressed: filteredPaths.isEmpty
+                        ? null
+                        : () {
+                            setState(() {
+                              if (allVisibleSelected) {
+                                _selectedPaths.removeAll(filteredPaths);
+                              } else {
+                                _selectedPaths.addAll(filteredPaths);
+                              }
+                            });
+                          },
+                    icon: Icon(allVisibleSelected ? Icons.deselect : Icons.select_all),
+                    label: Text(allVisibleSelected ? 'Clear' : 'Select All'),
+                  ),
               ],
             )
           : AppBar(
@@ -935,195 +972,261 @@ class ScanScreenState extends State<ScanScreen> {
                 )
               ],
             ),
-      body: Column(
-        children: [
-          if (_isSyncing) const LinearProgressIndicator(minHeight: 2),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        onPressed: _pickFolder,
-                        icon: const Icon(Icons.folder_open),
-                        label: Text(
-                          savedDir.isEmpty ? 'Select Music Directory' : 'Folder: $savedDir',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final isNarrow = constraints.maxWidth < _narrowBreakpoint;
+          return Column(
+            children: [
+              if (_isSyncing) const LinearProgressIndicator(minHeight: 2),
+              Expanded(
+                child: CustomScrollView(
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (isNarrow) ...[
+                                  ElevatedButton.icon(
+                                    onPressed: _pickFolder,
+                                    icon: const Icon(Icons.folder_open),
+                                    label: Text(
+                                      savedDir.isEmpty ? 'Select Music Directory' : 'Folder: $savedDir',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  FilledButton.tonalIcon(
+                                    onPressed: (savedDir.isEmpty || _isLoading) ? null : _openBulkMatch,
+                                    icon: const Icon(Icons.auto_fix_high),
+                                    label: const Text('Bulk Match'),
+                                  ),
+                                ] else
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: ElevatedButton.icon(
+                                          onPressed: _pickFolder,
+                                          icon: const Icon(Icons.folder_open),
+                                          label: Text(
+                                            savedDir.isEmpty ? 'Select Music Directory' : 'Folder: $savedDir',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      FilledButton.tonalIcon(
+                                        onPressed: (savedDir.isEmpty || _isLoading) ? null : _openBulkMatch,
+                                        icon: const Icon(Icons.auto_fix_high),
+                                        label: const Text('Bulk Match'),
+                                      ),
+                                    ],
+                                  ),
+                                const SizedBox(height: 6),
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(8),
+                                  onTap: () => setState(() => _filtersExpanded = !_filtersExpanded),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.tune,
+                                          size: 18,
+                                          color: hasActiveFilters
+                                              ? Theme.of(context).colorScheme.primary
+                                              : Colors.grey,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Flexible(
+                                          child: Text(
+                                            'Filters & Sort',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontWeight: FontWeight.w500,
+                                              color: hasActiveFilters
+                                                  ? Theme.of(context).colorScheme.primary
+                                                  : null,
+                                            ),
+                                          ),
+                                        ),
+                                        if (hasActiveFilters) ...[
+                                          const SizedBox(width: 6),
+                                          Container(
+                                            width: 7,
+                                            height: 7,
+                                            decoration: BoxDecoration(
+                                              color: Theme.of(context).colorScheme.primary,
+                                              shape: BoxShape.circle,
+                                            ),
+                                          ),
+                                        ],
+                                        const SizedBox(width: 2),
+                                        Icon(
+                                          _filtersExpanded ? Icons.expand_less : Icons.expand_more,
+                                          size: 20,
+                                        ),
+                                        const Spacer(),
+                                        Text(
+                                          '${filtered.length} shown',
+                                          style: const TextStyle(color: Colors.grey, fontSize: 13),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                AnimatedSize(
+                                  duration: const Duration(milliseconds: 180),
+                                  curve: Curves.easeInOut,
+                                  alignment: Alignment.topCenter,
+                                  child: _filtersExpanded
+                                      ? Column(
+                                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                                          children: [
+                                            Row(
+                                              children: [
+                                                Checkbox(
+                                                  value: skipTagged,
+                                                  onChanged: (val) async {
+                                                    final next = val ?? true;
+                                                    setState(() {
+                                                      skipTagged = next;
+                                                    });
+                                                    final prefs = await SharedPreferences.getInstance();
+                                                    await prefs.setBool(_skipTaggedPrefKey, next);
+                                                  },
+                                                ),
+                                                const Expanded(
+                                                  child: Text(
+                                                    'Skip fully tagged (Title + Artist)',
+                                                    overflow: TextOverflow.ellipsis,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 4),
+                                            TextField(
+                                              controller: _searchController,
+                                              decoration: InputDecoration(
+                                                hintText: 'Search filename, title, artist...',
+                                                prefixIcon: const Icon(Icons.search),
+                                                suffixIcon: _searchQuery.isEmpty
+                                                    ? null
+                                                    : IconButton(
+                                                        icon: const Icon(Icons.clear),
+                                                        tooltip: 'Clear search',
+                                                        onPressed: () {
+                                                          _searchController.clear();
+                                                          setState(() => _searchQuery = "");
+                                                        },
+                                                      ),
+                                                isDense: true,
+                                                border: const OutlineInputBorder(),
+                                              ),
+                                              onChanged: (val) => setState(() => _searchQuery = val),
+                                            ),
+                                            const SizedBox(height: 8),
+                                            Row(
+                                              children: [
+                                                Expanded(
+                                                  child: DropdownButton<String>(
+                                                    isExpanded: true,
+                                                    value: _filterMode,
+                                                    items: const [
+                                                      DropdownMenuItem(
+                                                        value: 'all',
+                                                        child: Text('All', overflow: TextOverflow.ellipsis),
+                                                      ),
+                                                      DropdownMenuItem(
+                                                        value: 'untagged',
+                                                        child: Text('Untagged', overflow: TextOverflow.ellipsis),
+                                                      ),
+                                                      DropdownMenuItem(
+                                                        value: 'tagged',
+                                                        child: Text('Partially Tagged', overflow: TextOverflow.ellipsis),
+                                                      ),
+                                                      DropdownMenuItem(
+                                                        value: 'no_cover',
+                                                        child: Text('No Cover Art', overflow: TextOverflow.ellipsis),
+                                                      ),
+                                                    ],
+                                                    onChanged: (val) => setState(() => _filterMode = val ?? 'all'),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 12),
+                                                Expanded(
+                                                  child: DropdownButton<String>(
+                                                    isExpanded: true,
+                                                    value: _sortBy,
+                                                    items: const [
+                                                      DropdownMenuItem(
+                                                        value: 'path',
+                                                        child: Text('Sort: File', overflow: TextOverflow.ellipsis),
+                                                      ),
+                                                      DropdownMenuItem(
+                                                        value: 'title',
+                                                        child: Text('Sort: Title', overflow: TextOverflow.ellipsis),
+                                                      ),
+                                                      DropdownMenuItem(
+                                                        value: 'artist',
+                                                        child: Text('Sort: Artist', overflow: TextOverflow.ellipsis),
+                                                      ),
+                                                    ],
+                                                    onChanged: (val) => setState(() => _sortBy = val ?? 'path'),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            if (_filterMode == 'no_cover' && skipTagged)
+                                              const Padding(
+                                                padding: EdgeInsets.only(top: 4),
+                                                child: Text(
+                                                  'Tip: uncheck "Skip fully tagged" above to include tagged files missing cover art.',
+                                                  style: TextStyle(color: Colors.amber, fontSize: 12),
+                                                ),
+                                              ),
+                                          ],
+                                        )
+                                      : const SizedBox.shrink(),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  _statusMessage,
+                                  maxLines: isNarrow ? 2 : 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(color: Colors.grey, fontSize: 12),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Divider(height: 1),
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    FilledButton.tonalIcon(
-                      onPressed: (savedDir.isEmpty || _isLoading) ? null : _openBulkMatch,
-                      icon: const Icon(Icons.auto_fix_high),
-                      label: const Text('Bulk Match'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () => setState(() => _filtersExpanded = !_filtersExpanded),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.tune,
-                          size: 18,
-                          color: hasActiveFilters
-                              ? Theme.of(context).colorScheme.primary
-                              : Colors.grey,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          'Filters & Sort',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w500,
-                            color: hasActiveFilters
-                                ? Theme.of(context).colorScheme.primary
-                                : null,
+                    if (_isLoading)
+                      const SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: Center(child: CircularProgressIndicator()),
+                      )
+                    else if (filtered.isEmpty)
+                      const SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: Center(
+                          child: Padding(
+                            padding: EdgeInsets.all(16),
+                            child: Text('No matching audio files found.', textAlign: TextAlign.center),
                           ),
                         ),
-                        if (hasActiveFilters) ...[
-                          const SizedBox(width: 6),
-                          Container(
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              color: Theme.of(context).colorScheme.primary,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                        ],
-                        const SizedBox(width: 2),
-                        Icon(
-                          _filtersExpanded ? Icons.expand_less : Icons.expand_more,
-                          size: 20,
-                        ),
-                        const Spacer(),
-                        Text(
-                          '${filtered.length} shown',
-                          style: const TextStyle(color: Colors.grey, fontSize: 13),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                AnimatedSize(
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeInOut,
-                  alignment: Alignment.topCenter,
-                  child: _filtersExpanded
-                      ? Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Row(
-                              children: [
-                                Checkbox(
-                                  value: skipTagged,
-                                  onChanged: (val) async {
-                                    final next = val ?? true;
-                                    setState(() {
-                                      skipTagged = next;
-                                    });
-                                    final prefs = await SharedPreferences.getInstance();
-                                    await prefs.setBool(_skipTaggedPrefKey, next);
-                                  },
-                                ),
-                                const Expanded(
-                                  child: Text(
-                                    'Skip fully tagged (Title + Artist)',
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 4),
-                            TextField(
-                              controller: _searchController,
-                              decoration: InputDecoration(
-                                hintText: 'Search filename, title, artist...',
-                                prefixIcon: const Icon(Icons.search),
-                                suffixIcon: _searchQuery.isEmpty
-                                    ? null
-                                    : IconButton(
-                                        icon: const Icon(Icons.clear),
-                                        tooltip: 'Clear search',
-                                        onPressed: () {
-                                          _searchController.clear();
-                                          setState(() => _searchQuery = "");
-                                        },
-                                      ),
-                                isDense: true,
-                                border: const OutlineInputBorder(),
-                              ),
-                              onChanged: (val) => setState(() => _searchQuery = val),
-                            ),
-                            const SizedBox(height: 8),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: DropdownButton<String>(
-                                    isExpanded: true,
-                                    value: _filterMode,
-                                    items: const [
-                                      DropdownMenuItem(value: 'all', child: Text('All')),
-                                      DropdownMenuItem(value: 'untagged', child: Text('Untagged')),
-                                      DropdownMenuItem(value: 'tagged', child: Text('Partially Tagged')),
-                                      DropdownMenuItem(value: 'no_cover', child: Text('No Cover Art')),
-                                    ],
-                                    onChanged: (val) => setState(() => _filterMode = val ?? 'all'),
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: DropdownButton<String>(
-                                    isExpanded: true,
-                                    value: _sortBy,
-                                    items: const [
-                                      DropdownMenuItem(value: 'path', child: Text('Sort: File')),
-                                      DropdownMenuItem(value: 'title', child: Text('Sort: Title')),
-                                      DropdownMenuItem(value: 'artist', child: Text('Sort: Artist')),
-                                    ],
-                                    onChanged: (val) => setState(() => _sortBy = val ?? 'path'),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            if (_filterMode == 'no_cover' && skipTagged)
-                              const Padding(
-                                padding: EdgeInsets.only(top: 4),
-                                child: Text(
-                                  'Tip: uncheck "Skip fully tagged" above to include tagged files missing cover art.',
-                                  style: TextStyle(color: Colors.amber, fontSize: 12),
-                                ),
-                              ),
-                          ],
-                        )
-                      : const SizedBox.shrink(),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  _statusMessage,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.grey, fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-          const Divider(height: 1),
-          Expanded(
-            child: _isLoading
-                ? const Center(child: CircularProgressIndicator())
-                : filtered.isEmpty
-                    ? const Center(child: Text('No matching audio files found.'))
-                    : ListView.builder(
+                      )
+                    else
+                      SliverList.builder(
                         itemCount: filtered.length,
                         itemBuilder: (context, index) {
                           final fileItem = filtered[index];
@@ -1140,6 +1243,10 @@ class ScanScreenState extends State<ScanScreen> {
 
                           return ListTile(
                             selected: _isSelectionMode && selected,
+                            contentPadding: isNarrow
+                                ? const EdgeInsets.symmetric(horizontal: 12)
+                                : null,
+                            horizontalTitleGap: isNarrow ? 10 : null,
                             leading: _isSelectionMode
                                 ? Checkbox(
                                     value: selected,
@@ -1160,6 +1267,7 @@ class ScanScreenState extends State<ScanScreen> {
                                   builder: (context, _) {
                                     final isPlaying = AudioPreviewPlayer.instance.isPlayingPath(path);
                                     return IconButton(
+                                      visualDensity: isNarrow ? VisualDensity.compact : null,
                                       icon: Icon(
                                         isPlaying
                                             ? Icons.pause_circle_outline
@@ -1173,11 +1281,12 @@ class ScanScreenState extends State<ScanScreen> {
                                 ),
                                 if (!_isSelectionMode) ...[
                                   IconButton(
+                                    visualDensity: isNarrow ? VisualDensity.compact : null,
                                     icon: const Icon(Icons.visibility_off_outlined),
                                     tooltip: 'Ignore file',
                                     onPressed: () => _ignoreFile(path, relpath),
                                   ),
-                                  const Icon(Icons.chevron_right),
+                                  if (!isNarrow) const Icon(Icons.chevron_right),
                                 ],
                               ],
                             ),
@@ -1221,50 +1330,60 @@ class ScanScreenState extends State<ScanScreen> {
                           );
                         },
                       ),
-          ),
-          if (_isSelectionMode)
-            Material(
-              color: Theme.of(context).colorScheme.surfaceContainerHighest,
-              elevation: 4,
-              child: SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.tonalIcon(
-                          onPressed: _selectedPaths.isEmpty
-                              ? null
-                              : () => _ignoreFiles(_selectedPaths.toList()),
-                          icon: const Icon(Icons.visibility_off_outlined),
-                          label: Text('Ignore (${_selectedPaths.length})'),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: _selectedPaths.isEmpty
-                              ? null
-                              : () {
-                                  final chosen = cachedFiles
-                                      .whereType<Map>()
-                                      .map((e) => Map<String, dynamic>.from(e))
-                                      .where((e) => _selectedPaths.contains(e["path"]))
-                                      .toList();
-                                  _openBulkMatch(preselectedFiles: chosen);
-                                },
-                          icon: const Icon(Icons.auto_fix_high),
-                          label: Text('Bulk Match (${_selectedPaths.length})'),
-                        ),
-                      ),
-                    ],
-                  ),
+                  ],
                 ),
               ),
-            ),
-          const AudioPreviewBar(),
-        ],
+              if (_isSelectionMode)
+                Material(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                  elevation: 4,
+                  child: SafeArea(
+                    top: false,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton.tonalIcon(
+                              onPressed: _selectedPaths.isEmpty
+                                  ? null
+                                  : () => _ignoreFiles(_selectedPaths.toList()),
+                              icon: const Icon(Icons.visibility_off_outlined),
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text('Ignore (${_selectedPaths.length})'),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: FilledButton.icon(
+                              onPressed: _selectedPaths.isEmpty
+                                  ? null
+                                  : () {
+                                      final chosen = cachedFiles
+                                          .whereType<Map>()
+                                          .map((e) => Map<String, dynamic>.from(e))
+                                          .where((e) => _selectedPaths.contains(e["path"]))
+                                          .toList();
+                                      _openBulkMatch(preselectedFiles: chosen);
+                                    },
+                              icon: const Icon(Icons.auto_fix_high),
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text('Bulk Match (${_selectedPaths.length})'),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              const AudioPreviewBar(),
+            ],
+          );
+        },
       ),
     );
   }

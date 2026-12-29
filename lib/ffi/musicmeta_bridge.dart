@@ -57,6 +57,7 @@ typedef FreeStringC = ffi.Void Function(ffi.Pointer<pkg_ffi.Utf8>);
 typedef FreeStringDart = void Function(ffi.Pointer<pkg_ffi.Utf8>);
 
 class MusicMetaBridge {
+  bool _loaded = false;
   late final ffi.DynamicLibrary _dylib;
   late final ScanDirDart _scanDir;
   late final ReadFileDart _readFile;
@@ -67,7 +68,10 @@ class MusicMetaBridge {
   late final GetCoverDart _getCover;
   late final FreeStringDart _freeString;
 
-  MusicMetaBridge() {
+  MusicMetaBridge();
+
+  void _ensureLoaded() {
+    if (_loaded) return;
     if (Platform.isAndroid) {
       _dylib = ffi.DynamicLibrary.open("libmusicmeta_core.so");
     } else if (Platform.isWindows) {
@@ -88,6 +92,7 @@ class MusicMetaBridge {
     _repairFile = _dylib.lookupFunction<RepairFileC, RepairFileDart>("musicmeta_repair_file");
     _getCover = _dylib.lookupFunction<GetCoverC, GetCoverDart>("musicmeta_get_cover");
     _freeString = _dylib.lookupFunction<FreeStringC, FreeStringDart>("musicmeta_free_string");
+    _loaded = true;
   }
 
   String _ptrToString(ffi.Pointer<pkg_ffi.Utf8> ptr) {
@@ -98,6 +103,7 @@ class MusicMetaBridge {
   }
 
   Map<String, dynamic> scanDir(String dir, bool skipTagged) {
+    _ensureLoaded();
     final cDir = dir.toNativeUtf8();
     final ptr = _scanDir(cDir, skipTagged);
     pkg_ffi.malloc.free(cDir);
@@ -110,6 +116,7 @@ class MusicMetaBridge {
   }
 
   Map<String, dynamic> readFile(String path, String root) {
+    _ensureLoaded();
     final cPath = path.toNativeUtf8();
     final cRoot = root.toNativeUtf8();
     final ptr = _readFile(cPath, cRoot);
@@ -131,6 +138,7 @@ class MusicMetaBridge {
     String? userKey,
     String? userAgent,
   ) {
+    _ensureLoaded();
     final cPath = path.toNativeUtf8();
     final cRoot = root.toNativeUtf8();
     final cCache = cachePath.toNativeUtf8();
@@ -162,6 +170,7 @@ class MusicMetaBridge {
     bool noCover,
     String? userAgent,
   ) {
+    _ensureLoaded();
     final cPath = path.toNativeUtf8();
     final cProp = jsonEncode(proposedFields).toNativeUtf8();
     final cRel = releaseId != null ? releaseId.toNativeUtf8() : ffi.nullptr.cast<pkg_ffi.Utf8>();
@@ -183,6 +192,7 @@ class MusicMetaBridge {
   }
 
   bool checkRepair(String path) {
+    _ensureLoaded();
     final cPath = path.toNativeUtf8();
     final res = _checkRepair(cPath);
     pkg_ffi.malloc.free(cPath);
@@ -190,6 +200,7 @@ class MusicMetaBridge {
   }
 
   bool repairFile(String path) {
+    _ensureLoaded();
     final cPath = path.toNativeUtf8();
     final res = _repairFile(cPath);
     pkg_ffi.malloc.free(cPath);
@@ -198,6 +209,7 @@ class MusicMetaBridge {
 
   /// Returns embedded cover as base64 in `data` (null when absent) plus `mime`.
   Map<String, dynamic> getCover(String path) {
+    _ensureLoaded();
     final cPath = path.toNativeUtf8();
     final ptr = _getCover(cPath);
     pkg_ffi.malloc.free(cPath);
