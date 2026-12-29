@@ -4,7 +4,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../ffi/musicmeta_bridge.dart';
 import '../models/bulk_match_item.dart';
+import '../services/audio_preview_player.dart';
 import '../services/ignored_files_store.dart';
+import '../widgets/audio_preview_bar.dart';
 
 class BulkMatchScreen extends StatefulWidget {
   final String rootPath;
@@ -63,6 +65,9 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
   int _applyDone = 0;
 
   String _confidenceFilter = 'all'; // all, high, medium, low, none, no_cover
+  String _searchQuery = '';
+  bool _isSelectionMode = false;
+  final Set<String> _selectedPaths = {};
   ApplyThreshold _threshold = ApplyThreshold.highOnly;
   bool _noCover = false;
 
@@ -283,6 +288,7 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
     required bool checkAlternateCovers,
   }) async {
     try {
+      await AudioPreviewPlayer.instance.stopIfPlaying(item.path);
       final selectedRelId = item.selectedReleaseId;
       final res = await _bridge.applyProposalAsync(
         item.path,
@@ -369,7 +375,40 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
     }
   }
 
+  Future<void> _ignoreItemsBatch(List<BulkMatchItem> targets, bool ignore) async {
+    if (targets.isEmpty) return;
+    final paths = targets.map((e) => e.path).toList();
+    final updated = ignore
+        ? await IgnoredFilesStore.addAll(paths)
+        : await IgnoredFilesStore.removeAll(paths);
+    if (!mounted) return;
+    setState(() {
+      _ignoredPaths = updated;
+      for (final item in targets) {
+        item.ignored = ignore;
+      }
+      _selectedPaths.clear();
+      _isSelectionMode = false;
+    });
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            ignore
+                ? 'Ignored ${targets.length} file(s)'
+                : 'Un-ignored ${targets.length} file(s)',
+          ),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () => _ignoreItemsBatch(targets, !ignore),
+          ),
+        ),
+      );
+  }
+
   Future<void> _repairItem(BulkMatchItem item, StateSetter setSheetState) async {
+    await AudioPreviewPlayer.instance.stopIfPlaying(item.path);
     final ok = await _bridge.repairFileAsync(item.path);
     if (!mounted) return;
     if (!ok) {
@@ -434,7 +473,12 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 8),
+                    AudioPreviewBar(
+                      fixedPath: item.path,
+                      fixedLabel: item.relpath,
+                    ),
+                    const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
                       runSpacing: 4,
@@ -824,13 +868,19 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
   }
 
   int _countForFilter(String filter) {
-    if (filter == 'all') return _items.length;
-    return _items.where((i) => i.matchesFilter(filter)).length;
+    final searchMatches = _searchQuery.trim().isEmpty
+        ? _items
+        : _items.where((i) => i.matchesSearch(_searchQuery));
+    if (filter == 'all') return searchMatches.length;
+    return searchMatches.where((i) => i.matchesFilter(filter)).length;
   }
 
   List<BulkMatchItem> get _filteredItems {
-    if (_confidenceFilter == 'all') return _items;
-    return _items.where((i) => i.matchesFilter(_confidenceFilter)).toList();
+    return _items.where((i) {
+      if (!i.matchesSearch(_searchQuery)) return false;
+      if (_confidenceFilter == 'all') return true;
+      return i.matchesFilter(_confidenceFilter);
+    }).toList();
   }
 
   Widget _confidenceChip(BulkMatchItem item) {
@@ -886,6 +936,16 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
   @override
   Widget build(BuildContext context) {
     final visible = _filteredItems;
+    final visiblePaths = visible.map((i) => i.path).toList();
+    final allVisibleSelected =
+        visiblePaths.isNotEmpty && visiblePaths.every(_selectedPaths.contains);
+    final eligibleVisible = visible
+        .where((i) => i.hasMatch && !i.ignored && !i.applied)
+        .toList();
+    final allEligibleVisibleIncluded = eligibleVisible.isNotEmpty &&
+        eligibleVisible.every((i) => i.included);
+    final selectedItems =
+        _items.where((i) => _selectedPaths.contains(i.path)).toList();
     final eligibleCount = _items.where((i) => i.isEligibleForApply(_threshold)).length;
     final errorCount = _items
         .where((i) => !i.ignored && (i.errorMessage != null || i.applyError != null))
@@ -899,21 +959,58 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
         }
       },
       child: Scaffold(
-        appBar: AppBar(
-          leading: IconButton(
-            icon: const Icon(Icons.arrow_back),
-            onPressed: _handleClose,
-          ),
-          title: const Text('Bulk Match & Review'),
-          actions: [
-            if (errorCount > 0 && !_isMatching && !_isApplying)
-              TextButton.icon(
-                onPressed: _retryAllErrors,
-                icon: const Icon(Icons.refresh),
-                label: Text('Retry Errors ($errorCount)'),
+        appBar: _isSelectionMode
+            ? AppBar(
+                leading: IconButton(
+                  icon: const Icon(Icons.close),
+                  tooltip: 'Cancel selection',
+                  onPressed: () => setState(() {
+                    _isSelectionMode = false;
+                    _selectedPaths.clear();
+                  }),
+                ),
+                title: Text('${_selectedPaths.length} selected'),
+                actions: [
+                  TextButton.icon(
+                    onPressed: visiblePaths.isEmpty
+                        ? null
+                        : () {
+                            setState(() {
+                              if (allVisibleSelected) {
+                                _selectedPaths.removeAll(visiblePaths);
+                              } else {
+                                _selectedPaths.addAll(visiblePaths);
+                              }
+                            });
+                          },
+                    icon: Icon(
+                        allVisibleSelected ? Icons.deselect : Icons.select_all),
+                    label: Text(allVisibleSelected ? 'Clear' : 'Select All'),
+                  ),
+                ],
+              )
+            : AppBar(
+                leading: IconButton(
+                  icon: const Icon(Icons.arrow_back),
+                  onPressed: _handleClose,
+                ),
+                title: const Text('Bulk Match & Review'),
+                actions: [
+                  IconButton(
+                    icon: const Icon(Icons.checklist),
+                    tooltip: 'Select items for bulk ignore or include/exclude',
+                    onPressed: visible.isEmpty || _isApplying
+                        ? null
+                        : () => setState(() => _isSelectionMode = true),
+                  ),
+                  if (errorCount > 0 && !_isMatching && !_isApplying)
+                    TextButton.icon(
+                      onPressed: _retryAllErrors,
+                      icon: const Icon(Icons.refresh),
+                      label: Text('Retry Errors ($errorCount)'),
+                    ),
+                ],
               ),
-          ],
-        ),
         body: Column(
           children: [
             if (_isMatching || _isApplying)
@@ -988,6 +1085,48 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
                   ],
                 ),
               ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      decoration: const InputDecoration(
+                        hintText: 'Search filename, title, artist, album...',
+                        prefixIcon: Icon(Icons.search),
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                      onChanged: (val) => setState(() => _searchQuery = val),
+                    ),
+                  ),
+                  if (!_isSelectionMode && eligibleVisible.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    TextButton.icon(
+                      onPressed: _isApplying
+                          ? null
+                          : () {
+                              setState(() {
+                                final targetValue = !allEligibleVisibleIncluded;
+                                for (final item in eligibleVisible) {
+                                  item.included = targetValue;
+                                }
+                              });
+                            },
+                      icon: Icon(
+                        allEligibleVisibleIncluded
+                            ? Icons.check_box_outline_blank
+                            : Icons.check_box,
+                        size: 18,
+                      ),
+                      label: Text(
+                        allEligibleVisibleIncluded ? 'Deselect' : 'Select All',
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -1043,14 +1182,31 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
                                         : 'Matches existing tags',
                                   ].join(' • ');
 
+                        final isSelected = _selectedPaths.contains(item.path);
                         return ListTile(
-                          enabled: !item.ignored,
-                          leading: Checkbox(
-                            value: item.included && !item.ignored && item.hasMatch,
-                            onChanged: (!item.hasMatch || item.ignored || item.applied || _isApplying)
-                                ? null
-                                : (val) => setState(() => item.included = val ?? false),
-                          ),
+                          enabled: !item.ignored || _isSelectionMode,
+                          selected: _isSelectionMode && isSelected,
+                          leading: _isSelectionMode
+                              ? Checkbox(
+                                  value: isSelected,
+                                  onChanged: _isApplying
+                                      ? null
+                                      : (val) {
+                                          setState(() {
+                                            if (val == true) {
+                                              _selectedPaths.add(item.path);
+                                            } else {
+                                              _selectedPaths.remove(item.path);
+                                            }
+                                          });
+                                        },
+                                )
+                              : Checkbox(
+                                  value: item.included && !item.ignored && item.hasMatch,
+                                  onChanged: (!item.hasMatch || item.ignored || item.applied || _isApplying)
+                                      ? null
+                                      : (val) => setState(() => item.included = val ?? false),
+                                ),
                           title: Row(
                             children: [
                               Expanded(
@@ -1092,48 +1248,151 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              if (hasError && !item.ignored)
-                                IconButton(
-                                  icon: item.isRetrying
-                                      ? const SizedBox(
-                                          width: 18,
-                                          height: 18,
-                                          child: CircularProgressIndicator(strokeWidth: 2),
-                                        )
-                                      : const Icon(Icons.refresh),
-                                  tooltip: 'Retry this file',
-                                  onPressed: (_isMatching || _isApplying || item.isRetrying)
-                                      ? null
-                                      : () => _retrySingleItem(item),
-                                ),
-                              if (candCount > 1 || item.hasMatch || item.needsRepair)
-                                IconButton(
-                                  icon: Badge(
-                                    isLabelVisible: candCount > 1,
-                                    label: Text('$candCount'),
-                                    child: const Icon(Icons.tune),
-                                  ),
-                                  tooltip: 'Review & change choice',
-                                  onPressed: () => _showCandidateReviewSheet(item),
-                                ),
-                              IconButton(
-                                icon: Icon(
-                                  item.ignored
-                                      ? Icons.visibility
-                                      : Icons.visibility_off_outlined,
-                                ),
-                                tooltip: item.ignored ? 'Un-ignore file' : 'Ignore file',
-                                onPressed: _isApplying ? null : () => _toggleIgnore(item),
+                              ListenableBuilder(
+                                listenable: AudioPreviewPlayer.instance,
+                                builder: (context, _) {
+                                  final playing =
+                                      AudioPreviewPlayer.instance.isPlayingPath(item.path);
+                                  return IconButton(
+                                    icon: Icon(
+                                      playing
+                                          ? Icons.pause_circle_outline
+                                          : Icons.play_circle_outline,
+                                    ),
+                                    tooltip: playing ? 'Pause' : 'Play preview',
+                                    onPressed: () => AudioPreviewPlayer.instance
+                                        .playOrToggle(item.path, label: item.relpath),
+                                  );
+                                },
                               ),
+                              if (!_isSelectionMode) ...[
+                                if (hasError && !item.ignored)
+                                  IconButton(
+                                    icon: item.isRetrying
+                                        ? const SizedBox(
+                                            width: 18,
+                                            height: 18,
+                                            child: CircularProgressIndicator(strokeWidth: 2),
+                                          )
+                                        : const Icon(Icons.refresh),
+                                    tooltip: 'Retry this file',
+                                    onPressed: (_isMatching || _isApplying || item.isRetrying)
+                                        ? null
+                                        : () => _retrySingleItem(item),
+                                  ),
+                                if (candCount > 1 || item.hasMatch || item.needsRepair)
+                                  IconButton(
+                                    icon: Badge(
+                                      isLabelVisible: candCount > 1,
+                                      label: Text('$candCount'),
+                                      child: const Icon(Icons.tune),
+                                    ),
+                                    tooltip: 'Review & change choice',
+                                    onPressed: () => _showCandidateReviewSheet(item),
+                                  ),
+                                IconButton(
+                                  icon: Icon(
+                                    item.ignored
+                                        ? Icons.visibility
+                                        : Icons.visibility_off_outlined,
+                                  ),
+                                  tooltip: item.ignored ? 'Un-ignore file' : 'Ignore file',
+                                  onPressed: _isApplying ? null : () => _toggleIgnore(item),
+                                ),
+                              ],
                             ],
                           ),
-                          onTap: () => _showCandidateReviewSheet(item),
+                          onLongPress: _isSelectionMode || _isApplying
+                              ? null
+                              : () => setState(() {
+                                    _isSelectionMode = true;
+                                    _selectedPaths.add(item.path);
+                                  }),
+                          onTap: _isSelectionMode
+                              ? () => setState(() {
+                                    if (isSelected) {
+                                      _selectedPaths.remove(item.path);
+                                    } else {
+                                      _selectedPaths.add(item.path);
+                                    }
+                                  })
+                              : () => _showCandidateReviewSheet(item),
                         );
                       },
                     ),
             ),
+            const AudioPreviewBar(),
             const Divider(height: 1),
-            SafeArea(
+            if (_isSelectionMode)
+              SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: selectedItems.isEmpty || _isApplying
+                              ? null
+                              : () {
+                                  final allIgnored =
+                                      selectedItems.every((i) => i.ignored);
+                                  _ignoreItemsBatch(selectedItems, !allIgnored);
+                                },
+                          icon: Icon(
+                            selectedItems.isNotEmpty &&
+                                    selectedItems.every((i) => i.ignored)
+                                ? Icons.visibility
+                                : Icons.visibility_off_outlined,
+                          ),
+                          label: Text(
+                            selectedItems.isNotEmpty &&
+                                    selectedItems.every((i) => i.ignored)
+                                ? 'Un-ignore (${selectedItems.length})'
+                                : 'Ignore (${selectedItems.length})',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: selectedItems.isEmpty || _isApplying
+                              ? null
+                              : () {
+                                  final matchable = selectedItems
+                                      .where((i) => i.hasMatch && !i.ignored && !i.applied)
+                                      .toList();
+                                  final allIncluded = matchable.isNotEmpty &&
+                                      matchable.every((i) => i.included);
+                                  setState(() {
+                                    for (final item in matchable) {
+                                      item.included = !allIncluded;
+                                    }
+                                    _selectedPaths.clear();
+                                    _isSelectionMode = false;
+                                  });
+                                },
+                          icon: const Icon(Icons.playlist_add_check),
+                          label: Text(
+                            selectedItems
+                                    .where((i) => i.hasMatch && !i.ignored && !i.applied)
+                                    .isEmpty
+                                ? 'Include/Exclude'
+                                : (selectedItems
+                                        .where((i) =>
+                                            i.hasMatch && !i.ignored && !i.applied)
+                                        .every((i) => i.included)
+                                    ? 'Exclude (${selectedItems.length})'
+                                    : 'Include (${selectedItems.length})'),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              SafeArea(
               top: false,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),

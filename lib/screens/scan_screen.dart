@@ -1,14 +1,82 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../ffi/musicmeta_bridge.dart';
 import '../models/bulk_match_item.dart';
+import '../services/audio_preview_player.dart';
 import '../services/cache_store.dart';
 import '../services/ignored_files_store.dart';
+import '../services/scan_cache_store.dart';
+import '../widgets/audio_preview_bar.dart';
 import 'bulk_match_screen.dart';
 import 'file_detail_screen.dart';
+
+List<dynamic> filterAndSortScanFiles(
+  List<dynamic> files, {
+  required Set<String> ignoredFiles,
+  required bool skipTagged,
+  required String searchQuery,
+  required String filterMode,
+  required String sortBy,
+}) {
+  final q = searchQuery.trim().toLowerCase();
+  final list = files.where((fileItem) {
+    if (fileItem is! Map) return false;
+    final item = Map<String, dynamic>.from(fileItem);
+    final path = (item["path"] ?? "").toString();
+    if (ignoredFiles.contains(path)) {
+      return false;
+    }
+
+    final alreadyTagged = isFileAlreadyTagged(item);
+    if (skipTagged && alreadyTagged) {
+      return false;
+    }
+
+    final relpath = (item["relpath"] ?? "").toString().toLowerCase();
+    final tags = item["tags"] is Map ? item["tags"] as Map : const {};
+    final title = (tags["title"] ?? "").toString().toLowerCase();
+    final artist = (tags["artist"] ?? "").toString().toLowerCase();
+
+    if (q.isNotEmpty) {
+      if (!relpath.contains(q) && !title.contains(q) && !artist.contains(q)) {
+        return false;
+      }
+    }
+
+    if (filterMode == "untagged") {
+      if (title.trim().isNotEmpty || artist.trim().isNotEmpty) return false;
+    } else if (filterMode == "tagged") {
+      if ((title.trim().isEmpty && artist.trim().isEmpty) || alreadyTagged) {
+        return false;
+      }
+    } else if (filterMode == "no_cover") {
+      if (item["has_cover"] == true) return false;
+    }
+    return true;
+  }).toList();
+
+  list.sort((a, b) {
+    if (sortBy == "title") {
+      final ta = (a["tags"]?["title"] ?? "").toString();
+      final tb = (b["tags"]?["title"] ?? "").toString();
+      return ta.compareTo(tb);
+    } else if (sortBy == "artist") {
+      final aa = (a["tags"]?["artist"] ?? "").toString();
+      final ab = (b["tags"]?["artist"] ?? "").toString();
+      return aa.compareTo(ab);
+    } else {
+      final ra = (a["relpath"] ?? "").toString();
+      final rb = (b["relpath"] ?? "").toString();
+      return ra.compareTo(rb);
+    }
+  });
+
+  return list;
+}
 
 class ScanScreen extends StatefulWidget {
   const ScanScreen({super.key});
@@ -18,12 +86,15 @@ class ScanScreen extends StatefulWidget {
 }
 
 class ScanScreenState extends State<ScanScreen> {
+  static const _skipTaggedPrefKey = "skip_tagged";
+
   static String savedDir = "";
   static bool skipTagged = true;
   static List<dynamic> cachedFiles = [];
   static final Map<String, Future<Uint8List?>> _coverFutures = {};
 
   bool _isLoading = false;
+  bool _isSyncing = false;
   String _statusMessage = "Select a music folder to begin scanning (local device scan only, zero network cost).";
   late MusicMetaBridge _bridge;
 
@@ -31,6 +102,8 @@ class ScanScreenState extends State<ScanScreen> {
   String _filterMode = "all"; // all, untagged, tagged, no_cover
   String _sortBy = "path"; // path, title, artist
   Set<String> _ignoredFiles = {};
+  bool _isSelectionMode = false;
+  final Set<String> _selectedPaths = {};
 
   @override
   void initState() {
@@ -42,10 +115,14 @@ class ScanScreenState extends State<ScanScreen> {
   Future<void> _loadSavedDir() async {
     final prefs = await SharedPreferences.getInstance();
     final persistentDir = prefs.getString("saved_music_dir") ?? "";
+    final savedSkipTagged = prefs.getBool(_skipTaggedPrefKey);
     final ignored = await IgnoredFilesStore.load();
     if (!mounted) return;
     setState(() {
       _ignoredFiles = ignored;
+      if (savedSkipTagged != null) {
+        skipTagged = savedSkipTagged;
+      }
       if (persistentDir.isNotEmpty && savedDir.isEmpty) {
         savedDir = persistentDir;
       }
@@ -53,7 +130,35 @@ class ScanScreenState extends State<ScanScreen> {
         _statusMessage = _scanStatusMessage(cachedFiles.length);
       }
     });
+
     if (savedDir.isNotEmpty && cachedFiles.isEmpty) {
+      final cachedScan = await ScanCacheStore.load(savedDir);
+      if (!mounted) return;
+      if (cachedScan != null) {
+        setState(() {
+          cachedFiles = cachedScan;
+          _statusMessage = _scanStatusMessage(cachedFiles.length);
+        });
+        if (Platform.isAndroid && !await MusicMetaBridge.hasStoragePermission()) {
+          if (!mounted) return;
+          setState(() {
+            _statusMessage =
+                "${_scanStatusMessage(cachedFiles.length)} Grant storage access to sync folder changes.";
+          });
+          return;
+        }
+        _syncFolderIncremental(savedDir);
+        return;
+      }
+
+      if (Platform.isAndroid && !await MusicMetaBridge.hasStoragePermission()) {
+        if (!mounted) return;
+        setState(() {
+          _statusMessage =
+              "Storage permission required to scan $savedDir. Tap Select Music Directory or Refresh to grant access.";
+        });
+        return;
+      }
       _scanFolder(savedDir);
     }
   }
@@ -67,29 +172,44 @@ class ScanScreenState extends State<ScanScreen> {
   }
 
   Future<void> _ignoreFile(String path, String label) async {
-    final updated = await IgnoredFilesStore.add(path);
+    await _ignoreFiles([path], label: label);
+  }
+
+  Future<void> _ignoreFiles(Iterable<String> paths, {String? label}) async {
+    final targetPaths = paths.where((p) => p.isNotEmpty).toList();
+    if (targetPaths.isEmpty) return;
+    final updated = await IgnoredFilesStore.addAll(targetPaths);
     if (!mounted) return;
     setState(() {
       _ignoredFiles = updated;
+      _selectedPaths.removeAll(targetPaths);
+      if (_selectedPaths.isEmpty) {
+        _isSelectionMode = false;
+      }
       if (cachedFiles.isNotEmpty) {
         _statusMessage = _scanStatusMessage(cachedFiles.length);
       }
     });
+    final summary = targetPaths.length == 1
+        ? 'Ignored "${label ?? targetPaths.first.split(RegExp(r'[/\\]')).last}"'
+        : 'Ignored ${targetPaths.length} file(s)';
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: Text('Ignored "$label"'),
+          content: Text(summary),
           action: SnackBarAction(
             label: 'Undo',
-            onPressed: () => _unignoreFile(path),
+            onPressed: () => _unignoreFiles(targetPaths),
           ),
         ),
       );
   }
 
-  Future<void> _unignoreFile(String path) async {
-    final updated = await IgnoredFilesStore.remove(path);
+  Future<void> _unignoreFile(String path) => _unignoreFiles([path]);
+
+  Future<void> _unignoreFiles(Iterable<String> paths) async {
+    final updated = await IgnoredFilesStore.removeAll(paths);
     if (!mounted) return;
     setState(() {
       _ignoredFiles = updated;
@@ -111,38 +231,153 @@ class ScanScreenState extends State<ScanScreen> {
   }
 
   Future<void> _showIgnoredFilesDialog() async {
+    var dialogSearch = '';
+    final selectedInDialog = <String>{};
+
     await showDialog<void>(
       context: context,
       builder: (dialogContext) {
         return StatefulBuilder(
           builder: (context, setDialogState) {
             final sorted = _ignoredFiles.toList()..sort();
+            final q = dialogSearch.trim().toLowerCase();
+            final filteredIgnored = q.isEmpty
+                ? sorted
+                : sorted.where((p) => p.toLowerCase().contains(q)).toList();
+            selectedInDialog.removeWhere((p) => !sorted.contains(p));
+            final allVisibleSelected = filteredIgnored.isNotEmpty &&
+                filteredIgnored.every(selectedInDialog.contains);
+
             return AlertDialog(
               title: Text('Ignored Files (${sorted.length})'),
               content: SizedBox(
                 width: 480,
-                height: 360,
+                height: 400,
                 child: sorted.isEmpty
                     ? const Center(child: Text('No ignored files.'))
-                    : ListView.builder(
-                        itemCount: sorted.length,
-                        itemBuilder: (context, index) {
-                          final filePath = sorted[index];
-                          final name = filePath.split(RegExp(r'[/\\]')).last;
-                          return ListTile(
-                            dense: true,
-                            title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                            subtitle: Text(filePath, maxLines: 1, overflow: TextOverflow.ellipsis),
-                            trailing: IconButton(
-                              icon: const Icon(Icons.restore),
-                              tooltip: 'Un-ignore',
-                              onPressed: () async {
-                                await _unignoreFile(filePath);
-                                setDialogState(() {});
-                              },
+                    : Column(
+                        children: [
+                          TextField(
+                            decoration: const InputDecoration(
+                              hintText: 'Search ignored files...',
+                              prefixIcon: Icon(Icons.search),
+                              isDense: true,
+                              border: OutlineInputBorder(),
                             ),
-                          );
-                        },
+                            onChanged: (val) =>
+                                setDialogState(() => dialogSearch = val),
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              TextButton.icon(
+                                onPressed: filteredIgnored.isEmpty
+                                    ? null
+                                    : () {
+                                        setDialogState(() {
+                                          if (allVisibleSelected) {
+                                            selectedInDialog
+                                                .removeAll(filteredIgnored);
+                                          } else {
+                                            selectedInDialog
+                                                .addAll(filteredIgnored);
+                                          }
+                                        });
+                                      },
+                                icon: Icon(
+                                  allVisibleSelected
+                                      ? Icons.deselect
+                                      : Icons.select_all,
+                                  size: 18,
+                                ),
+                                label: Text(
+                                  allVisibleSelected
+                                      ? 'Clear (${filteredIgnored.length})'
+                                      : 'Select All (${filteredIgnored.length})',
+                                ),
+                              ),
+                              const Spacer(),
+                              if (selectedInDialog.isNotEmpty)
+                                FilledButton.tonalIcon(
+                                  onPressed: () async {
+                                    final toRestore = selectedInDialog.toList();
+                                    await _unignoreFiles(toRestore);
+                                    selectedInDialog.clear();
+                                    if (context.mounted) {
+                                      setDialogState(() {});
+                                    }
+                                  },
+                                  icon: const Icon(Icons.restore, size: 18),
+                                  label: Text(
+                                    'Un-ignore (${selectedInDialog.length})',
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const Divider(height: 1),
+                          Expanded(
+                            child: filteredIgnored.isEmpty
+                                ? const Center(
+                                    child: Text('No matching ignored files.'),
+                                  )
+                                : ListView.builder(
+                                    itemCount: filteredIgnored.length,
+                                    itemBuilder: (context, index) {
+                                      final filePath = filteredIgnored[index];
+                                      final name =
+                                          filePath.split(RegExp(r'[/\\]')).last;
+                                      final checked =
+                                          selectedInDialog.contains(filePath);
+                                      return ListTile(
+                                        dense: true,
+                                        leading: Checkbox(
+                                          value: checked,
+                                          onChanged: (val) {
+                                            setDialogState(() {
+                                              if (val == true) {
+                                                selectedInDialog.add(filePath);
+                                              } else {
+                                                selectedInDialog
+                                                    .remove(filePath);
+                                              }
+                                            });
+                                          },
+                                        ),
+                                        title: Text(
+                                          name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                        subtitle: Text(
+                                          filePath,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                        onTap: () {
+                                          setDialogState(() {
+                                            if (checked) {
+                                              selectedInDialog.remove(filePath);
+                                            } else {
+                                              selectedInDialog.add(filePath);
+                                            }
+                                          });
+                                        },
+                                        trailing: IconButton(
+                                          icon: const Icon(Icons.restore),
+                                          tooltip: 'Un-ignore',
+                                          onPressed: () async {
+                                            await _unignoreFile(filePath);
+                                            selectedInDialog.remove(filePath);
+                                            if (context.mounted) {
+                                              setDialogState(() {});
+                                            }
+                                          },
+                                        ),
+                                      );
+                                    },
+                                  ),
+                          ),
+                        ],
                       ),
               ),
               actions: [
@@ -150,7 +385,10 @@ class ScanScreenState extends State<ScanScreen> {
                   TextButton(
                     onPressed: () async {
                       await _clearIgnoredFiles();
-                      setDialogState(() {});
+                      selectedInDialog.clear();
+                      if (context.mounted) {
+                        setDialogState(() {});
+                      }
                     },
                     child: const Text('Un-ignore All'),
                   ),
@@ -166,15 +404,95 @@ class ScanScreenState extends State<ScanScreen> {
     );
   }
 
-  Future<void> _pickFolder() async {
-    String? result = await FilePicker.getDirectoryPath();
-    if (result != null) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString("saved_music_dir", result);
+  Future<bool> _ensureAndroidStoragePermission() async {
+    if (!Platform.isAndroid) return true;
+    if (await MusicMetaBridge.hasStoragePermission()) return true;
+    if (!mounted) return false;
+
+    final grant = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Storage Access Required'),
+        content: const Text(
+          'MusicMeta needs storage access to scan audio folders and write metadata tags and cover art back to your files.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Grant Access'),
+          ),
+        ],
+      ),
+    );
+    if (grant != true || !mounted) return false;
+
+    final granted = await MusicMetaBridge.requestStoragePermission();
+    if (!mounted) return false;
+    if (!granted) {
       setState(() {
-        savedDir = result;
+        _statusMessage =
+            'Storage permission was not granted. Please allow All Files Access to scan your music folder.';
       });
-      _scanFolder(result);
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Storage access is required to read and tag local audio files.'),
+          ),
+        );
+    }
+    return granted;
+  }
+
+  Future<void> _pickFolder() async {
+    if (!await _ensureAndroidStoragePermission()) return;
+    if (!mounted) return;
+
+    String? selectedPath;
+    if (Platform.isAndroid) {
+      try {
+        final uri = await FilePicker.pickDirectory();
+        if (uri == null) return;
+        selectedPath = await MusicMetaBridge.resolveAndroidDirectoryUri(uri);
+        if (!mounted) return;
+        if (selectedPath == null || selectedPath.isEmpty) {
+          const msg =
+              'Could not resolve this folder path. Please select a folder under Internal Storage or SD card (e.g. Music or Download).';
+          setState(() {
+            _statusMessage = msg;
+          });
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(const SnackBar(content: Text(msg)));
+          return;
+        }
+      } on PlatformException catch (e) {
+        if (!mounted) return;
+        final msg = 'Folder picker error: ${e.message ?? e.code}';
+        setState(() {
+          _statusMessage = msg;
+        });
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(msg)));
+        return;
+      }
+    } else {
+      selectedPath = await FilePicker.getDirectoryPath();
+    }
+
+    if (selectedPath != null && selectedPath.isNotEmpty) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString("saved_music_dir", selectedPath);
+      if (!mounted) return;
+      setState(() {
+        savedDir = selectedPath!;
+      });
+      _scanFolder(selectedPath);
     }
   }
 
@@ -210,37 +528,122 @@ class ScanScreenState extends State<ScanScreen> {
     _coverFutures.clear();
     setState(() {
       _isLoading = true;
+      _isSyncing = false;
+      _selectedPaths.clear();
+      _isSelectionMode = false;
       _statusMessage = "Scanning local files...";
     });
 
-    final res = await _bridge.scanDirAsync(dir, skipTagged);
-    if (!mounted) return;
+    try {
+      // Always index all files so toggling "Skip fully tagged" filters in memory without rescanning.
+      final res = await _bridge.scanDirAsync(dir, false);
+      if (!mounted) return;
 
-    setState(() {
-      _isLoading = false;
       if (res.containsKey("error")) {
-        _statusMessage = "Error: ${res["error"]}";
-        cachedFiles = [];
-      } else {
-        cachedFiles = res["files"] ?? [];
-        _statusMessage = _scanStatusMessage(cachedFiles.length);
+        setState(() {
+          _isLoading = false;
+          _statusMessage = "Error: ${res["error"]}";
+          cachedFiles = [];
+        });
+        return;
       }
-    });
+
+      final withStats = await ScanCacheStore.attachStats((res["files"] as List?) ?? const []);
+      await ScanCacheStore.save(dir, withStats);
+      if (!mounted) return;
+
+      setState(() {
+        _isLoading = false;
+        cachedFiles = withStats;
+        _statusMessage = _scanStatusMessage(cachedFiles.length);
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _statusMessage = "Error scanning folder: $e";
+        cachedFiles = [];
+      });
+    }
   }
 
-  Future<void> _refreshFile(String path) async {
-    _coverFutures.remove(path);
-    final updated = await _bridge.readFileAsync(path, savedDir);
-    if (!mounted || updated.containsKey("error")) return;
+  Future<void> _syncFolderIncremental(String dir) async {
+    if (_isSyncing || _isLoading) return;
     setState(() {
+      _isSyncing = true;
+      _statusMessage = "${_scanStatusMessage(cachedFiles.length)} Syncing changes...";
+    });
+
+    try {
+      final result = await ScanCacheStore.syncDirectory(dir, cachedFiles);
+      if (!mounted || savedDir != dir) return;
+
+      if (result.hasChanges) {
+        final newPaths = result.files.map((e) => (e["path"] ?? "").toString()).toSet();
+        _coverFutures.removeWhere((p, _) => !newPaths.contains(p));
+        await ScanCacheStore.save(dir, result.files);
+        if (!mounted || savedDir != dir) return;
+
+        setState(() {
+          _isSyncing = false;
+          cachedFiles = result.files;
+          _selectedPaths.removeWhere((p) => !newPaths.contains(p));
+          final parts = <String>[
+            if (result.added > 0) '+${result.added} added',
+            if (result.updated > 0) '${result.updated} updated',
+            if (result.removed > 0) '${result.removed} removed',
+          ];
+          _statusMessage =
+              "${_scanStatusMessage(cachedFiles.length)} (${parts.join(', ')})";
+        });
+      } else {
+        setState(() {
+          _isSyncing = false;
+          _statusMessage = _scanStatusMessage(cachedFiles.length);
+        });
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isSyncing = false;
+        _statusMessage = _scanStatusMessage(cachedFiles.length);
+      });
+    }
+  }
+
+  Future<void> _rescanSavedFolder() async {
+    if (savedDir.isEmpty) return;
+    if (!await _ensureAndroidStoragePermission()) return;
+    if (!mounted) return;
+    _scanFolder(savedDir);
+  }
+
+  Future<void> _refreshFiles(Iterable<String> paths) async {
+    var changed = false;
+    for (final path in paths) {
+      _coverFutures.remove(path);
+      final updated = await _bridge.readFileAsync(path, savedDir);
+      if (!mounted || updated.containsKey("error")) continue;
+      final withStat = await ScanCacheStore.attachStat(updated);
+      if (!mounted) return;
       final idx = cachedFiles.indexWhere((item) => item["path"] == path);
       if (idx != -1) {
-        cachedFiles[idx] = updated;
+        cachedFiles[idx] = withStat;
+        changed = true;
       }
-    });
+    }
+    if (changed) {
+      await ScanCacheStore.save(savedDir, cachedFiles);
+      if (!mounted) return;
+      setState(() {
+        _statusMessage = _scanStatusMessage(cachedFiles.length);
+      });
+    }
   }
 
-  Future<void> _openBulkMatch() async {
+  Future<void> _refreshFile(String path) => _refreshFiles([path]);
+
+  Future<void> _openBulkMatch({List<Map<String, dynamic>>? preselectedFiles}) async {
     if (savedDir.isEmpty || _isLoading) return;
 
     final prefs = await SharedPreferences.getInstance();
@@ -250,152 +653,156 @@ class ScanScreenState extends State<ScanScreen> {
     final cachePath = await _resolveCachePath();
     if (!mounted) return;
 
-    var ignoreIgnoredFiles = true;
-    var ignoreAlreadyTagged = true;
-    var limitToBatch = true;
-    final batchSizeController = TextEditingController(text: '10');
+    List<Map<String, dynamic>> initialFiles;
+    bool ignoreIgnoredFiles;
+    bool ignoreAlreadyTagged;
+    int? maxFiles;
 
-    final start = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            final parsedLimit = int.tryParse(batchSizeController.text.trim());
-            final isLimitValid =
-                !limitToBatch || (parsedLimit != null && parsedLimit > 0);
-            final maxFiles = limitToBatch ? parsedLimit : null;
-            final needsFullRescan = !ignoreAlreadyTagged && skipTagged;
-            final previewTargets = needsFullRescan
-                ? null
-                : selectBulkTargetFiles(
-                    cachedFiles,
-                    ignoredFiles: _ignoredFiles,
-                    ignoreIgnoredFiles: ignoreIgnoredFiles,
-                    ignoreAlreadyTagged: ignoreAlreadyTagged,
-                  );
-            final totalEligible = previewTargets?.length ?? 0;
-            final matchedCount = (maxFiles != null && maxFiles > 0 && totalEligible > maxFiles)
-                ? maxFiles
-                : totalEligible;
+    if (preselectedFiles != null) {
+      if (preselectedFiles.isEmpty) return;
+      initialFiles = preselectedFiles;
+      ignoreIgnoredFiles = true;
+      ignoreAlreadyTagged = false;
+      maxFiles = null;
+    } else {
+      ignoreIgnoredFiles = true;
+      ignoreAlreadyTagged = skipTagged;
+      var limitToBatch = true;
+      final batchSizeController = TextEditingController(text: '10');
 
-            return AlertDialog(
-              title: const Text('Bulk Match Options'),
-              content: SizedBox(
-                width: 440,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: ignoreIgnoredFiles,
-                      title: const Text('Ignore files in ignore list'),
-                      subtitle: Text('${_ignoredFiles.length} ignored file(s)'),
-                      onChanged: (val) =>
-                          setDialogState(() => ignoreIgnoredFiles = val ?? true),
-                    ),
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: ignoreAlreadyTagged,
-                      title: const Text('Ignore already tagged files (Title + Artist)'),
-                      subtitle: const Text('Matches the current scanner skip setting'),
-                      onChanged: (val) =>
-                          setDialogState(() => ignoreAlreadyTagged = val ?? true),
-                    ),
-                    const SizedBox(height: 8),
-                    SegmentedButton<bool>(
-                      segments: const [
-                        ButtonSegment<bool>(
-                          value: true,
-                          label: Text('Match first N'),
-                        ),
-                        ButtonSegment<bool>(
-                          value: false,
-                          label: Text('Match all'),
+      final start = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) {
+          return StatefulBuilder(
+            builder: (context, setDialogState) {
+              final parsedLimit = int.tryParse(batchSizeController.text.trim());
+              final isLimitValid =
+                  !limitToBatch || (parsedLimit != null && parsedLimit > 0);
+              final dialogMaxFiles = limitToBatch ? parsedLimit : null;
+              final previewTargets = selectBulkTargetFiles(
+                cachedFiles,
+                ignoredFiles: _ignoredFiles,
+                ignoreIgnoredFiles: ignoreIgnoredFiles,
+                ignoreAlreadyTagged: ignoreAlreadyTagged,
+              );
+              final totalEligible = previewTargets.length;
+              final matchedCount = (dialogMaxFiles != null &&
+                      dialogMaxFiles > 0 &&
+                      totalEligible > dialogMaxFiles)
+                  ? dialogMaxFiles
+                  : totalEligible;
+
+              return AlertDialog(
+                title: const Text('Bulk Match Options'),
+                content: SizedBox(
+                  width: 440,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: ignoreIgnoredFiles,
+                        title: const Text('Ignore files in ignore list'),
+                        subtitle: Text('${_ignoredFiles.length} ignored file(s)'),
+                        onChanged: (val) =>
+                            setDialogState(() => ignoreIgnoredFiles = val ?? true),
+                      ),
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: ignoreAlreadyTagged,
+                        title: const Text('Ignore already tagged files (Title + Artist)'),
+                        subtitle: const Text('Uses cached scan data (no rescan needed)'),
+                        onChanged: (val) =>
+                            setDialogState(() => ignoreAlreadyTagged = val ?? true),
+                      ),
+                      const SizedBox(height: 8),
+                      SegmentedButton<bool>(
+                        segments: const [
+                          ButtonSegment<bool>(
+                            value: true,
+                            label: Text('Match first N'),
+                          ),
+                          ButtonSegment<bool>(
+                            value: false,
+                            label: Text('Match all'),
+                          ),
+                        ],
+                        selected: {limitToBatch},
+                        onSelectionChanged: (selection) =>
+                            setDialogState(() => limitToBatch = selection.first),
+                      ),
+                      if (limitToBatch) ...[
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: batchSizeController,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                          decoration: InputDecoration(
+                            labelText: 'Number of files to match first',
+                            isDense: true,
+                            border: const OutlineInputBorder(),
+                            errorText: isLimitValid
+                                ? null
+                                : 'Enter a number greater than 0',
+                          ),
+                          onChanged: (_) => setDialogState(() {}),
                         ),
                       ],
-                      selected: {limitToBatch},
-                      onSelectionChanged: (selection) =>
-                          setDialogState(() => limitToBatch = selection.first),
-                    ),
-                    if (limitToBatch) ...[
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: batchSizeController,
-                        keyboardType: TextInputType.number,
-                        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                        decoration: InputDecoration(
-                          labelText: 'Number of files to match first',
-                          isDense: true,
-                          border: const OutlineInputBorder(),
-                          errorText: isLimitValid
-                              ? null
-                              : 'Enter a number greater than 0',
+                      const SizedBox(height: 8),
+                      Text(
+                        !isLimitValid
+                            ? 'Enter how many files to match first.'
+                            : (limitToBatch
+                                ? '$matchedCount of $totalEligible file(s) will be matched (cached results reused).'
+                                : '$totalEligible file(s) will be matched (cached results reused).'),
+                        style: const TextStyle(fontSize: 13, color: Colors.grey),
+                      ),
+                      if (appKey.trim().isEmpty) ...[
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Warning: AcoustID App Key is not set in Settings.',
+                          style: TextStyle(fontSize: 13, color: Colors.amber),
                         ),
-                        onChanged: (_) => setDialogState(() {}),
-                      ),
+                      ],
                     ],
-                    const SizedBox(height: 8),
-                    Text(
-                      !isLimitValid
-                          ? 'Enter how many files to match first.'
-                          : needsFullRescan
-                              ? (limitToBatch
-                                  ? 'Will scan all files in the folder and match up to $parsedLimit file(s) (cached results reused).'
-                                  : 'Will scan all files in the folder to include already-tagged files (cached results reused).')
-                              : (limitToBatch
-                                  ? '$matchedCount of $totalEligible file(s) will be matched (cached results reused).'
-                                  : '$totalEligible file(s) will be matched (cached results reused).'),
-                      style: const TextStyle(fontSize: 13, color: Colors.grey),
-                    ),
-                    if (appKey.trim().isEmpty) ...[
-                      const SizedBox(height: 10),
-                      const Text(
-                        'Warning: AcoustID App Key is not set in Settings.',
-                        style: TextStyle(fontSize: 13, color: Colors.amber),
-                      ),
-                    ],
-                  ],
+                  ),
                 ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext, false),
-                  child: const Text('Cancel'),
-                ),
-                FilledButton.icon(
-                  onPressed: (!isLimitValid ||
-                          (previewTargets != null && previewTargets.isEmpty))
-                      ? null
-                      : () => Navigator.pop(dialogContext, true),
-                  icon: const Icon(Icons.auto_fix_high),
-                  label: const Text('Start Matching'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-
-    final maxFiles = limitToBatch
-        ? int.tryParse(batchSizeController.text.trim())
-        : null;
-    batchSizeController.dispose();
-
-    if (start != true || !mounted) return;
-    if (limitToBatch && (maxFiles == null || maxFiles <= 0)) return;
-
-    final needsFullRescan = !ignoreAlreadyTagged && skipTagged;
-    final initialFiles = needsFullRescan
-        ? <Map<String, dynamic>>[]
-        : selectBulkTargetFiles(
-            cachedFiles,
-            ignoredFiles: _ignoredFiles,
-            ignoreIgnoredFiles: ignoreIgnoredFiles,
-            ignoreAlreadyTagged: ignoreAlreadyTagged,
-            maxFiles: maxFiles,
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext, false),
+                    child: const Text('Cancel'),
+                  ),
+                  FilledButton.icon(
+                    onPressed: (!isLimitValid || previewTargets.isEmpty)
+                        ? null
+                        : () => Navigator.pop(dialogContext, true),
+                    icon: const Icon(Icons.auto_fix_high),
+                    label: const Text('Start Matching'),
+                  ),
+                ],
+              );
+            },
           );
+        },
+      );
+
+      maxFiles = limitToBatch
+          ? int.tryParse(batchSizeController.text.trim())
+          : null;
+      batchSizeController.dispose();
+
+      if (start != true || !mounted) return;
+      if (limitToBatch && (maxFiles == null || maxFiles <= 0)) return;
+
+      initialFiles = selectBulkTargetFiles(
+        cachedFiles,
+        ignoredFiles: _ignoredFiles,
+        ignoreIgnoredFiles: ignoreIgnoredFiles,
+        ignoreAlreadyTagged: ignoreAlreadyTagged,
+        maxFiles: maxFiles,
+      );
+    }
 
     final appliedPaths = await Navigator.push<List<String>>(
       context,
@@ -408,7 +815,7 @@ class ScanScreenState extends State<ScanScreen> {
           userAgent: userAgent,
           initialFiles: initialFiles,
           initialIgnoredPaths: _ignoredFiles,
-          needsFullRescan: needsFullRescan,
+          needsFullRescan: false,
           ignoreIgnoredFiles: ignoreIgnoredFiles,
           ignoreAlreadyTagged: ignoreAlreadyTagged,
           maxFiles: maxFiles,
@@ -420,96 +827,116 @@ class ScanScreenState extends State<ScanScreen> {
     if (!mounted) return;
     setState(() {
       _ignoredFiles = updatedIgnored;
+      _selectedPaths.clear();
+      _isSelectionMode = false;
       if (cachedFiles.isNotEmpty) {
         _statusMessage = _scanStatusMessage(cachedFiles.length);
       }
     });
 
     if (appliedPaths != null && appliedPaths.isNotEmpty) {
-      for (final path in appliedPaths) {
-        await _refreshFile(path);
-      }
+      await _refreshFiles(appliedPaths);
     }
   }
 
   List<dynamic> get _filteredFiles {
-    var list = cachedFiles.where((fileItem) {
-      final path = (fileItem["path"] ?? "").toString();
-      if (_ignoredFiles.contains(path)) {
-        return false;
-      }
+    return filterAndSortScanFiles(
+      cachedFiles,
+      ignoredFiles: _ignoredFiles,
+      skipTagged: skipTagged,
+      searchQuery: _searchQuery,
+      filterMode: _filterMode,
+      sortBy: _sortBy,
+    );
+  }
 
-      final relpath = (fileItem["relpath"] ?? "").toLowerCase();
-      final tags = fileItem["tags"] ?? {};
-      final title = (tags["title"] ?? "").toLowerCase();
-      final artist = (tags["artist"] ?? "").toLowerCase();
-
-      // Search query
-      if (_searchQuery.isNotEmpty) {
-        final q = _searchQuery.toLowerCase();
-        if (!relpath.contains(q) && !title.contains(q) && !artist.contains(q)) {
-          return false;
-        }
-      }
-
-      // Filter mode
-      if (_filterMode == "untagged") {
-        if (title.isNotEmpty || artist.isNotEmpty) return false;
-      } else if (_filterMode == "tagged") {
-        if (title.isEmpty && artist.isEmpty) return false;
-      } else if (_filterMode == "no_cover") {
-        if (fileItem["has_cover"] == true) return false;
-      }
-      return true;
-    }).toList();
-
-    // Sorting
-    list.sort((a, b) {
-      if (_sortBy == "title") {
-        final ta = (a["tags"]?["title"] ?? "").toString();
-        final tb = (b["tags"]?["title"] ?? "").toString();
-        return ta.compareTo(tb);
-      } else if (_sortBy == "artist") {
-        final aa = (a["tags"]?["artist"] ?? "").toString();
-        final ab = (b["tags"]?["artist"] ?? "").toString();
-        return aa.compareTo(ab);
+  void _toggleSelection(String path) {
+    setState(() {
+      if (_selectedPaths.contains(path)) {
+        _selectedPaths.remove(path);
       } else {
-        final ra = (a["relpath"] ?? "").toString();
-        final rb = (b["relpath"] ?? "").toString();
-        return ra.compareTo(rb);
+        _selectedPaths.add(path);
       }
     });
+  }
 
-    return list;
+  void _enterSelectionMode([String? initialPath]) {
+    setState(() {
+      _isSelectionMode = true;
+      if (initialPath != null) {
+        _selectedPaths.add(initialPath);
+      }
+    });
+  }
+
+  void _exitSelectionMode() {
+    setState(() {
+      _isSelectionMode = false;
+      _selectedPaths.clear();
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final filtered = _filteredFiles;
+    final filteredPaths = filtered.map((f) => (f["path"] ?? "").toString()).where((p) => p.isNotEmpty).toList();
+    final allVisibleSelected = filteredPaths.isNotEmpty && filteredPaths.every(_selectedPaths.contains);
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Local Music Scanner'),
-        actions: [
-          IconButton(
-            icon: _ignoredFiles.isEmpty
-                ? const Icon(Icons.visibility_off_outlined)
-                : Badge.count(
-                    count: _ignoredFiles.length,
-                    child: const Icon(Icons.visibility_off_outlined),
-                  ),
-            onPressed: _showIgnoredFilesDialog,
-            tooltip: 'Ignored Files',
-          ),
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            onPressed: savedDir.isNotEmpty ? () => _scanFolder(savedDir) : null,
-            tooltip: 'Rescan Folder',
-          )
-        ],
-      ),
+      appBar: _isSelectionMode
+          ? AppBar(
+              leading: IconButton(
+                icon: const Icon(Icons.close),
+                tooltip: 'Cancel selection',
+                onPressed: _exitSelectionMode,
+              ),
+              title: Text('${_selectedPaths.length} selected'),
+              actions: [
+                TextButton.icon(
+                  onPressed: filteredPaths.isEmpty
+                      ? null
+                      : () {
+                          setState(() {
+                            if (allVisibleSelected) {
+                              _selectedPaths.removeAll(filteredPaths);
+                            } else {
+                              _selectedPaths.addAll(filteredPaths);
+                            }
+                          });
+                        },
+                  icon: Icon(allVisibleSelected ? Icons.deselect : Icons.select_all),
+                  label: Text(allVisibleSelected ? 'Clear' : 'Select All'),
+                ),
+              ],
+            )
+          : AppBar(
+              title: const Text('Local Music Scanner'),
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.checklist),
+                  tooltip: 'Select files for ignore or bulk match',
+                  onPressed: filtered.isEmpty ? null : () => _enterSelectionMode(),
+                ),
+                IconButton(
+                  icon: _ignoredFiles.isEmpty
+                      ? const Icon(Icons.visibility_off_outlined)
+                      : Badge.count(
+                          count: _ignoredFiles.length,
+                          child: const Icon(Icons.visibility_off_outlined),
+                        ),
+                  onPressed: _showIgnoredFilesDialog,
+                  tooltip: 'Ignored Files',
+                ),
+                IconButton(
+                  icon: const Icon(Icons.refresh),
+                  onPressed: savedDir.isNotEmpty ? _rescanSavedFolder : null,
+                  tooltip: 'Rescan Folder',
+                )
+              ],
+            ),
       body: Column(
         children: [
+          if (_isSyncing) const LinearProgressIndicator(minHeight: 2),
           Padding(
             padding: const EdgeInsets.all(12.0),
             child: Column(
@@ -541,11 +968,13 @@ class ScanScreenState extends State<ScanScreen> {
                   children: [
                     Checkbox(
                       value: skipTagged,
-                      onChanged: (val) {
+                      onChanged: (val) async {
+                        final next = val ?? true;
                         setState(() {
-                          skipTagged = val ?? true;
+                          skipTagged = next;
                         });
-                        if (savedDir.isNotEmpty) _scanFolder(savedDir);
+                        final prefs = await SharedPreferences.getInstance();
+                        await prefs.setBool(_skipTaggedPrefKey, next);
                       },
                     ),
                     const Text('Skip fully tagged (Title + Artist)'),
@@ -554,39 +983,43 @@ class ScanScreenState extends State<ScanScreen> {
                   ],
                 ),
                 const SizedBox(height: 8),
+                TextField(
+                  decoration: const InputDecoration(
+                    hintText: 'Search filename, title, artist...',
+                    prefixIcon: Icon(Icons.search),
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (val) => setState(() => _searchQuery = val),
+                ),
+                const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
-                      child: TextField(
-                        decoration: const InputDecoration(
-                          hintText: 'Search filename, title, artist...',
-                          prefixIcon: Icon(Icons.search),
-                          isDense: true,
-                          border: OutlineInputBorder(),
-                        ),
-                        onChanged: (val) => setState(() => _searchQuery = val),
+                      child: DropdownButton<String>(
+                        isExpanded: true,
+                        value: _filterMode,
+                        items: const [
+                          DropdownMenuItem(value: 'all', child: Text('All')),
+                          DropdownMenuItem(value: 'untagged', child: Text('Untagged')),
+                          DropdownMenuItem(value: 'tagged', child: Text('Partially Tagged')),
+                          DropdownMenuItem(value: 'no_cover', child: Text('No Cover Art')),
+                        ],
+                        onChanged: (val) => setState(() => _filterMode = val ?? 'all'),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    DropdownButton<String>(
-                      value: _filterMode,
-                      items: const [
-                        DropdownMenuItem(value: 'all', child: Text('All')),
-                        DropdownMenuItem(value: 'untagged', child: Text('Untagged')),
-                        DropdownMenuItem(value: 'tagged', child: Text('Partially Tagged')),
-                        DropdownMenuItem(value: 'no_cover', child: Text('No Cover Art')),
-                      ],
-                      onChanged: (val) => setState(() => _filterMode = val ?? 'all'),
-                    ),
-                    const SizedBox(width: 8),
-                    DropdownButton<String>(
-                      value: _sortBy,
-                      items: const [
-                        DropdownMenuItem(value: 'path', child: Text('Sort: File')),
-                        DropdownMenuItem(value: 'title', child: Text('Sort: Title')),
-                        DropdownMenuItem(value: 'artist', child: Text('Sort: Artist')),
-                      ],
-                      onChanged: (val) => setState(() => _sortBy = val ?? 'path'),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: DropdownButton<String>(
+                        isExpanded: true,
+                        value: _sortBy,
+                        items: const [
+                          DropdownMenuItem(value: 'path', child: Text('Sort: File')),
+                          DropdownMenuItem(value: 'title', child: Text('Sort: Title')),
+                          DropdownMenuItem(value: 'artist', child: Text('Sort: Artist')),
+                        ],
+                        onChanged: (val) => setState(() => _sortBy = val ?? 'path'),
+                      ),
                     ),
                   ],
                 ),
@@ -613,69 +1046,143 @@ class ScanScreenState extends State<ScanScreen> {
                         itemCount: filtered.length,
                         itemBuilder: (context, index) {
                           final fileItem = filtered[index];
-                          final path = fileItem["path"] ?? "";
-                          final relpath = fileItem["relpath"] ?? "";
+                          final path = (fileItem["path"] ?? "").toString();
+                          final relpath = (fileItem["relpath"] ?? "").toString();
                           final tags = fileItem["tags"] ?? {};
-                          final title = tags["title"] ?? "";
-                          final artist = tags["artist"] ?? "";
+                          final title = (tags["title"] ?? "").toString();
+                          final artist = (tags["artist"] ?? "").toString();
                           final subtitle = [
                             if (artist.isNotEmpty) artist,
                             if (title.isNotEmpty) '"$title"'
                           ].join(" - ");
+                          final selected = _selectedPaths.contains(path);
 
                           return ListTile(
-                            leading: _leadingFor(fileItem),
+                            selected: _isSelectionMode && selected,
+                            leading: _isSelectionMode
+                                ? Checkbox(
+                                    value: selected,
+                                    onChanged: (_) => _toggleSelection(path),
+                                  )
+                                : _leadingFor(fileItem),
                             title: Text(relpath, maxLines: 1, overflow: TextOverflow.ellipsis),
-                            subtitle: Text(subtitle.isEmpty ? 'No existing metadata tags' : subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+                            subtitle: Text(
+                              subtitle.isEmpty ? 'No existing metadata tags' : subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                IconButton(
-                                  icon: const Icon(Icons.visibility_off_outlined),
-                                  tooltip: 'Ignore file',
-                                  onPressed: () => _ignoreFile(path, relpath),
+                                ListenableBuilder(
+                                  listenable: AudioPreviewPlayer.instance,
+                                  builder: (context, _) {
+                                    final isPlaying = AudioPreviewPlayer.instance.isPlayingPath(path);
+                                    return IconButton(
+                                      icon: Icon(
+                                        isPlaying
+                                            ? Icons.pause_circle_outline
+                                            : Icons.play_circle_outline,
+                                      ),
+                                      tooltip: isPlaying ? 'Pause' : 'Play preview',
+                                      onPressed: () => AudioPreviewPlayer.instance
+                                          .playOrToggle(path, label: relpath),
+                                    );
+                                  },
                                 ),
-                                const Icon(Icons.chevron_right),
+                                if (!_isSelectionMode) ...[
+                                  IconButton(
+                                    icon: const Icon(Icons.visibility_off_outlined),
+                                    tooltip: 'Ignore file',
+                                    onPressed: () => _ignoreFile(path, relpath),
+                                  ),
+                                  const Icon(Icons.chevron_right),
+                                ],
                               ],
                             ),
-                            onTap: () async {
-                              final prefs = await SharedPreferences.getInstance();
-                              final appKey = prefs.getString("acoustid_app_key") ?? "";
-                              final userKey = prefs.getString("acoustid_user_key");
-                              final userAgent = prefs.getString("musicbrainz_user_agent");
-                              
-                              final cachePath = await _resolveCachePath();
+                            onLongPress: _isSelectionMode ? null : () => _enterSelectionMode(path),
+                            onTap: _isSelectionMode
+                                ? () => _toggleSelection(path)
+                                : () async {
+                                    final prefs = await SharedPreferences.getInstance();
+                                    final appKey = prefs.getString("acoustid_app_key") ?? "";
+                                    final userKey = prefs.getString("acoustid_user_key");
+                                    final userAgent = prefs.getString("musicbrainz_user_agent");
 
-                              if (!context.mounted) return;
-                              final applied = await Navigator.push<bool>(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (context) => FileDetailScreen(
-                                    filePath: path,
-                                    rootPath: savedDir,
-                                    cachePath: cachePath,
-                                    appKey: appKey,
-                                    userKey: userKey,
-                                    userAgent: userAgent,
-                                  ),
-                                ),
-                              );
-                              final updatedIgnored = await IgnoredFilesStore.load();
-                              if (!mounted) return;
-                              setState(() {
-                                _ignoredFiles = updatedIgnored;
-                                if (cachedFiles.isNotEmpty) {
-                                  _statusMessage = _scanStatusMessage(cachedFiles.length);
-                                }
-                              });
-                              if (applied == true) {
-                                await _refreshFile(path);
-                              }
-                            },
+                                    final cachePath = await _resolveCachePath();
+
+                                    if (!context.mounted) return;
+                                    final applied = await Navigator.push<bool>(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (context) => FileDetailScreen(
+                                          filePath: path,
+                                          rootPath: savedDir,
+                                          cachePath: cachePath,
+                                          appKey: appKey,
+                                          userKey: userKey,
+                                          userAgent: userAgent,
+                                        ),
+                                      ),
+                                    );
+                                    final updatedIgnored = await IgnoredFilesStore.load();
+                                    if (!mounted) return;
+                                    setState(() {
+                                      _ignoredFiles = updatedIgnored;
+                                      if (cachedFiles.isNotEmpty) {
+                                        _statusMessage = _scanStatusMessage(cachedFiles.length);
+                                      }
+                                    });
+                                    if (applied == true) {
+                                      await _refreshFile(path);
+                                    }
+                                  },
                           );
                         },
                       ),
           ),
+          if (_isSelectionMode)
+            Material(
+              color: Theme.of(context).colorScheme.surfaceContainerHighest,
+              elevation: 4,
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: _selectedPaths.isEmpty
+                              ? null
+                              : () => _ignoreFiles(_selectedPaths.toList()),
+                          icon: const Icon(Icons.visibility_off_outlined),
+                          label: Text('Ignore (${_selectedPaths.length})'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: _selectedPaths.isEmpty
+                              ? null
+                              : () {
+                                  final chosen = cachedFiles
+                                      .whereType<Map>()
+                                      .map((e) => Map<String, dynamic>.from(e))
+                                      .where((e) => _selectedPaths.contains(e["path"]))
+                                      .toList();
+                                  _openBulkMatch(preselectedFiles: chosen);
+                                },
+                          icon: const Icon(Icons.auto_fix_high),
+                          label: Text('Bulk Match (${_selectedPaths.length})'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          const AudioPreviewBar(),
         ],
       ),
     );

@@ -24,5 +24,11 @@ void main() {
 
     await IgnoredFilesStore.clear();
     expect(await IgnoredFilesStore.load(), isEmpty);
+
+    await IgnoredFilesStore.addAll(['/music/a.mp3', '/music/b.mp3', '/music/a.mp3']);
+    expect(await IgnoredFilesStore.load(), equals({'/music/a.mp3', '/music/b.mp3'}));
+
+    await IgnoredFilesStore.removeAll(['/music/a.mp3', '/music/missing.mp3']);
+    expect(await IgnoredFilesStore.load(), equals({'/music/b.mp3'}));
   });
 }

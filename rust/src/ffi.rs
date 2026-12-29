@@ -41,6 +41,11 @@ pub extern "C" fn musicmeta_scan_dir(dir_ptr: *const c_char, skip_tagged: bool) 
     if !root.exists() {
         return _str_to_c("{\"error\":\"directory not found\"}".into());
     }
+    if let Err(e) = std::fs::read_dir(root) {
+        return _str_to_c(
+            serde_json::json!({ "error": format!("Cannot read directory: {}", e) }).to_string(),
+        );
+    }
 
     let mut files = Vec::new();
     let walker = walkdir::WalkDir::new(root).follow_links(true);

@@ -1,6 +1,6 @@
-use lofty::config::WriteOptions;
-use lofty::file::{AudioFile, TaggedFileExt};
-use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagExt};
+use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
+use lofty::file::{AudioFile, FileType, TaggedFileExt};
+use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagExt, TagType};
 use std::path::Path;
 
 pub const AUDIO_EXTENSIONS: &[&str] = &[".mp3", ".flac", ".m4a", ".mp4", ".ogg", ".oga", ".opus"];
@@ -95,38 +95,44 @@ fn _mpeg_sync_at(path: &Path, offset: usize) -> bool {
     buf[0] == 0xFF && (buf[1] & 0xE0) == 0xE0
 }
 
-fn _container(path: &Path) -> &str {
-    let mut f = match std::fs::File::open(path) {
-        Ok(f) => f,
-        Err(_) => return "",
-    };
+pub fn sniff_extension(path: &Path) -> Option<&'static str> {
+    let mut f = std::fs::File::open(path).ok()?;
     use std::io::Read;
-    let mut head = [0u8; 12];
+    let mut head = [0u8; 48];
     let n = f.read(&mut head).unwrap_or(0);
     if n >= 4 && &head[0..4] == b"fLaC" {
-        return "flac";
+        return Some("flac");
     }
     if n >= 4 && &head[0..4] == b"OggS" {
-        if head.windows(8).any(|w| w == b"OpusHead") {
-            return "opus";
+        if head[..n].windows(8).any(|w| w == b"OpusHead") {
+            return Some("opus");
         }
-        return "ogg";
+        return Some("ogg");
     }
     if n >= 8 && &head[4..8] == b"ftyp" {
-        return "mp4";
+        return Some("m4a");
+    }
+    if n >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WAVE" {
+        return Some("wav");
+    }
+    if n >= 4 && head[0..4] == [0x1A, 0x45, 0xDF, 0xA3] {
+        return Some("webm");
     }
     if n >= 3 && &head[0..3] == b"ID3" {
         if let Some(end) = _id3v2_size(&head) {
             if _mpeg_sync_at(path, end) {
-                return "mp3";
+                return Some("mp3");
             }
         }
-        return "mp3-id3";
+        return None;
     }
     if n >= 2 && head[0] == 0xFF && (head[1] & 0xE0) == 0xE0 {
-        return "mp3";
+        if (head[1] & 0x10) > 0 && (head[1] & 0x06) == 0 {
+            return Some("aac");
+        }
+        return Some("mp3");
     }
-    "unsupported"
+    None
 }
 
 pub fn needs_repair(path: &Path) -> bool {
@@ -186,7 +192,13 @@ pub fn repair(path: &Path) -> bool {
 
 pub fn read(path: &Path) -> Tags {
     let mut tags = Tags::default();
-    let tagged_file = match lofty::probe::Probe::open(path).and_then(|p| p.read()) {
+    let parse_opts = ParseOptions::new()
+        .parsing_mode(ParsingMode::Relaxed)
+        .max_junk_bytes(65536);
+    let tagged_file = match lofty::probe::Probe::open(path)
+        .and_then(|p| Ok(p.options(parse_opts).guess_file_type()?))
+        .and_then(|p| p.read())
+    {
         Ok(tf) => tf,
         Err(_) => return tags,
     };
@@ -215,14 +227,35 @@ pub fn read(path: &Path) -> Tags {
 }
 
 pub fn write(path: &Path, tags: &Tags) -> Result<(), String> {
-    let kind = _container(path);
-    if kind == "mp3-id3" {
+    if needs_repair(path) {
         return Err(format!("{:?}: MP4 container has a stray ID3 header; run repair first", path));
     }
-    let mut tagged_file = lofty::probe::Probe::open(path)
+    if sniff_extension(path) == Some("webm") {
+        return Err("This file is a WebM/Matroska container (renamed to another extension); WebM metadata tagging is not supported.".into());
+    }
+    let mut relaxed_opts = ParseOptions::new()
+        .parsing_mode(ParsingMode::Relaxed)
+        .max_junk_bytes(65536);
+    let mut tagged_file = match lofty::probe::Probe::open(path)
+        .map_err(|e| e.to_string())?
+        .options(relaxed_opts)
+        .guess_file_type()
         .map_err(|e| e.to_string())?
         .read()
-        .map_err(|e| e.to_string())?;
+    {
+        Ok(tf) => tf,
+        Err(_) => {
+            // Some files have malformed ID3 frames (e.g. non-ISO TDRC timestamps) that fail even in
+            // Relaxed mode; re-open without parsing existing tags so new tags can still be written.
+            lofty::probe::Probe::open(path)
+                .map_err(|e| e.to_string())?
+                .options(relaxed_opts.read_tags(false))
+                .guess_file_type()
+                .map_err(|e| e.to_string())?
+                .read()
+                .map_err(|e| e.to_string())?
+        }
+    };
 
     let tag_type = tagged_file.primary_tag_type();
     let mut tag = match tagged_file.primary_tag_mut() {
@@ -258,7 +291,84 @@ pub fn write(path: &Path, tags: &Tags) -> Result<(), String> {
         tag.push_picture(pic);
     }
 
+    let is_mpeg = tagged_file.file_type() == FileType::Mpeg;
+    let fallback_tag = if is_mpeg { Some(tag.clone()) } else { None };
     tagged_file.insert_tag(tag);
-    tagged_file.save_to_path(path, WriteOptions::default()).map_err(|e| e.to_string())?;
+    if let Err(e) = tagged_file.save_to_path(path, WriteOptions::default()) {
+        if let Some(id3_tag) = fallback_tag {
+            return _write_mpeg_id3v2_fallback(path, &id3_tag)
+                .map_err(|fb_err| format!("{}; fallback failed: {}", e, fb_err));
+        }
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+fn _is_valid_mpeg_header(b: &[u8]) -> bool {
+    if b.len() < 4 || b[0] != 0xFF || (b[1] & 0xE0) != 0xE0 {
+        return false;
+    }
+    let version = (b[1] >> 3) & 0x03;
+    let layer = (b[1] >> 1) & 0x03;
+    let bitrate = (b[2] >> 4) & 0x0F;
+    let sample_rate = (b[2] >> 2) & 0x03;
+    version != 1 && layer != 0 && bitrate != 0 && bitrate != 0x0F && sample_rate != 0x03
+}
+
+fn _write_mpeg_id3v2_fallback(path: &Path, tag: &Tag) -> Result<(), String> {
+    let id3_tag = if tag.tag_type() == TagType::Id3v2 {
+        tag.clone()
+    } else {
+        let mut mapped = Tag::new(TagType::Id3v2);
+        for item in tag.items() {
+            mapped.insert(item.clone());
+        }
+        for pic in tag.pictures() {
+            mapped.push_picture(pic.clone());
+        }
+        mapped
+    };
+
+    let mut id3_bytes = Vec::new();
+    id3_tag
+        .dump_to(&mut id3_bytes, WriteOptions::default())
+        .map_err(|e| e.to_string())?;
+
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    let mut offset = 0usize;
+    loop {
+        while offset < data.len() && data[offset] == 0 {
+            offset += 1;
+        }
+        if data.len().saturating_sub(offset) >= 10 && &data[offset..offset + 3] == b"ID3" {
+            if let Some(tag_len) = _id3v2_size(&data[offset..]) {
+                offset = (offset + tag_len).min(data.len());
+                continue;
+            }
+        }
+        break;
+    }
+
+    // If junk bytes (>1024) still sit before the first MPEG frame, advance to the frame sync
+    // so subsequent lofty reads/writes also recognize the file format.
+    if offset < data.len() && !_is_valid_mpeg_header(&data[offset..]) {
+        let search_end = (offset + 65536).min(data.len());
+        if let Some(rel) = data[offset..search_end]
+            .windows(4)
+            .position(_is_valid_mpeg_header)
+        {
+            offset += rel;
+        }
+    }
+
+    let tmp = path.with_extension("tag-tmp");
+    {
+        use std::io::Write;
+        let mut out = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        out.write_all(&id3_bytes).map_err(|e| e.to_string())?;
+        out.write_all(&data[offset..]).map_err(|e| e.to_string())?;
+        out.sync_all().map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
     Ok(())
 }

@@ -10,16 +10,31 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia_opus::OpusDecoder;
 
 pub fn fingerprint(path: &std::path::Path, max_seconds: u32) -> Result<serde_json::Value, String> {
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+    if let Some(real_ext) = crate::adapters::tags::sniff_extension(path) {
+        hint.with_extension(real_ext);
+    } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
 
-    let mut format = symphonia::default::get_probe()
-        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
-        .map_err(|e| e.to_string())?;
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut format = match symphonia::default::get_probe().probe(
+        &hint,
+        mss,
+        FormatOptions::default(),
+        MetadataOptions::default(),
+    ) {
+        Ok(fmt) => fmt,
+        Err(_) => {
+            // Retry without extension hint when a file's actual container disagrees with its name.
+            let file2 = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            let mss2 = MediaSourceStream::new(Box::new(file2), Default::default());
+            symphonia::default::get_probe()
+                .probe(&Hint::new(), mss2, FormatOptions::default(), MetadataOptions::default())
+                .map_err(|e| e.to_string())?
+        }
+    };
 
     let track = format
         .default_track(TrackType::Audio)

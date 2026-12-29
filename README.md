@@ -42,6 +42,9 @@ MusicMeta is a cross-platform (Windows & Android) music metadata tagger built wi
 ### Prerequisites
 - **Flutter SDK** (`^3.14.4` / stable)
 - **Rust Toolchain** (`cargo` / `rustc`)
+- **Android NDK targets** (`rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`)
+- **cargo-ndk** (`cargo install cargo-ndk`)
+- **adb** (Android Debug Bridge) for logcat and native debugging
 
 ### 1. Build the Rust Core Library (`musicmeta_core`)
 MusicMeta uses a native Rust core (`musicmeta_core`) accessed via `dart:ffi`. You must build the compiled library for your target platform:
@@ -60,6 +63,18 @@ To build for Android, compile via `cargo-ndk` for the target architectures (e.g.
 cd rust
 cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../android/app/src/main/jniLibs build --release
 ```
+
+##### Debugging on Android
+**Build with debug symbols.** For debugging, omit `--release` so the Rust code keeps debug symbols and you can step into it:
+```bash
+cd rust
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../android/app/src/main/jniLibs build
+flutter run -d {device}
+```
+- `flutter run` attaches the **Dart** debugger (DevTools, hot reload, Dart breakpoints). It does **not** let you set breakpoints in Rust code.
+- **Rust logs:** run `adb logcat` to see `error!`/`warn!`/`info!` output from the `musicmeta_core` crate (it already depends on `log`).
+- **Rust breakpoints:** attach `lldb` or `rust-gdb` to the running app process on the device to debug the native library.
+- **ABI match:** make sure `jniLibs/<abi>/libmusicmeta_core.so` exists for the device's ABI; otherwise `DynamicLibrary.open("libmusicmeta_core.so")` fails with an unsatisfied-link error.
 
 ---
 

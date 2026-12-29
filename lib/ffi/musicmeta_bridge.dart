@@ -273,11 +273,39 @@ class MusicMetaBridge {
   }
 
   static const _mediaScanChannel = MethodChannel('com.musicmeta.app/mediascan');
+  static const _storageChannel = MethodChannel('com.musicmeta.app/storage');
 
   static Future<void> notifyMediaScanner(String path) async {
     if (!Platform.isAndroid) return;
     try {
       await _mediaScanChannel.invokeMethod('scanFile', {'path': path});
     } catch (_) {}
+  }
+
+  static Future<bool> hasStoragePermission() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      return await _storageChannel.invokeMethod<bool>('hasStoragePermission') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> requestStoragePermission() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      return await _storageChannel.invokeMethod<bool>('requestStoragePermission') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<String?> resolveAndroidDirectoryUri(Uri uri) async {
+    if (!Platform.isAndroid) return uri.toFilePath();
+    try {
+      return await _storageChannel.invokeMethod<String>('resolveTreeUri', {'uri': uri.toString()});
+    } catch (_) {
+      return null;
+    }
   }
 }

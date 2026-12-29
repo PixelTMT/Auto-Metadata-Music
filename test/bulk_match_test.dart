@@ -224,5 +224,18 @@ void main() {
       noCover.hasCover = true;
       expect(noCover.matchesFilter('no_cover'), isFalse);
     });
+
+    test('matchesSearch filters by relpath, existing tags, and candidate metadata', () {
+      final item = makeItem('high');
+      expect(item.matchesSearch(''), isTrue);
+      expect(item.matchesSearch('high.mp3'), isTrue);
+      expect(item.matchesSearch('First Choice'), isTrue);
+      expect(item.matchesSearch('Artist A'), isTrue);
+      expect(item.matchesSearch('unrelated'), isFalse);
+
+      item.selectedCandidateIndex = 1;
+      expect(item.matchesSearch('Second Choice'), isTrue);
+      expect(item.matchesSearch('First Choice'), isFalse);
+    });
   });
 }

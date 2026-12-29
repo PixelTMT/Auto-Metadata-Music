@@ -8,16 +8,20 @@ class IgnoredFilesStore {
     return (prefs.getStringList(_prefsKey) ?? const []).toSet();
   }
 
-  static Future<Set<String>> add(String path) async {
+  static Future<Set<String>> add(String path) => addAll([path]);
+
+  static Future<Set<String>> addAll(Iterable<String> paths) async {
     final prefs = await SharedPreferences.getInstance();
-    final updated = (prefs.getStringList(_prefsKey) ?? const []).toSet()..add(path);
+    final updated = (prefs.getStringList(_prefsKey) ?? const []).toSet()..addAll(paths);
     await prefs.setStringList(_prefsKey, updated.toList());
     return updated;
   }
 
-  static Future<Set<String>> remove(String path) async {
+  static Future<Set<String>> remove(String path) => removeAll([path]);
+
+  static Future<Set<String>> removeAll(Iterable<String> paths) async {
     final prefs = await SharedPreferences.getInstance();
-    final updated = (prefs.getStringList(_prefsKey) ?? const []).toSet()..remove(path);
+    final updated = (prefs.getStringList(_prefsKey) ?? const []).toSet()..removeAll(paths);
     await prefs.setStringList(_prefsKey, updated.toList());
     return updated;
   }

@@ -134,6 +134,30 @@ class BulkMatchItem {
     return errorMessage == null && confidence == filter;
   }
 
+  bool matchesSearch(String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    if (relpath.toLowerCase().contains(q)) return true;
+
+    final tags = fileItem['tags'];
+    if (tags is Map) {
+      final existingTitle = (tags['title'] ?? '').toString().toLowerCase();
+      final existingArtist = (tags['artist'] ?? '').toString().toLowerCase();
+      if (existingTitle.contains(q) || existingArtist.contains(q)) return true;
+    }
+
+    final cand = selectedCandidate;
+    if (cand != null) {
+      final title = (cand['title'] ?? '').toString().toLowerCase();
+      final artist = (cand['artist'] ?? '').toString().toLowerCase();
+      final release = (cand['release_title'] ?? '').toString().toLowerCase();
+      if (title.contains(q) || artist.contains(q) || release.contains(q)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   void setProposal(Map<String, dynamic> res, {bool repairNeeded = false}) {
     proposal = res;
     needsRepair = repairNeeded;

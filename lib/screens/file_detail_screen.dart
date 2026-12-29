@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import '../ffi/musicmeta_bridge.dart';
+import '../services/audio_preview_player.dart';
 import '../services/ignored_files_store.dart';
+import '../widgets/audio_preview_bar.dart';
 
 class FileDetailScreen extends StatefulWidget {
   final String filePath;
@@ -31,6 +33,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
   bool _isApplying = false;
   Map<String, dynamic>? _proposal;
   String _errorMessage = "";
+  String _errorTitle = "Could not process this file:";
   bool _noCover = false;
   bool _needsRepair = false;
   int _selectedIndex = 0;
@@ -47,6 +50,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
     setState(() {
       _isLoading = true;
       _errorMessage = "";
+      _errorTitle = "Could not process this file:";
     });
 
     try {
@@ -89,6 +93,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
   Future<void> _repairFile() async {
     setState(() => _isLoading = true);
     try {
+      await AudioPreviewPlayer.instance.stopIfPlaying(widget.filePath);
       final ok = await _bridge.repairFileAsync(widget.filePath);
       if (!mounted) return;
       if (ok) {
@@ -113,6 +118,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
     setState(() => _isApplying = true);
 
     try {
+      await AudioPreviewPlayer.instance.stopIfPlaying(widget.filePath);
       final candidates = (_proposal!["candidates"] as List?) ?? const [];
       final selected = candidates.isNotEmpty && _selectedIndex < candidates.length
           ? candidates[_selectedIndex] as Map<String, dynamic>
@@ -146,6 +152,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
         Navigator.pop(context, true);
       } else {
         setState(() {
+          _errorTitle = "Could not apply tags to this file:";
           _errorMessage = res?["error"]?.toString() ?? "Failed to apply tags.";
         });
       }
@@ -153,6 +160,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
       if (!mounted) return;
       setState(() {
         _isApplying = false;
+        _errorTitle = "Could not apply tags to this file:";
         _errorMessage = "Apply exception: $e";
       });
     }
@@ -266,7 +274,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
                       children: [
                         const Icon(Icons.error_outline, color: Colors.red, size: 48),
                         const SizedBox(height: 12),
-                        const Text('Could not process this file:', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                        Text(_errorTitle, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                         const SizedBox(height: 8),
                         SelectableText(_errorMessage, textAlign: TextAlign.center, style: const TextStyle(color: Colors.redAccent)),
                         const SizedBox(height: 20),
@@ -288,6 +296,11 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
               : ListView(
                   padding: const EdgeInsets.all(16.0),
                   children: [
+                    AudioPreviewBar(
+                      fixedPath: widget.filePath,
+                      fixedLabel: filename,
+                    ),
+                    const SizedBox(height: 12),
                     if (_needsRepair) ...[
                       Card(
                         color: Colors.orange.shade900,
