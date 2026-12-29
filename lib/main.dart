@@ -18,6 +18,11 @@ class MusicMetaApp extends StatelessWidget {
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple, brightness: Brightness.dark),
         useMaterial3: true,
+        snackBarTheme: const SnackBarThemeData(
+          behavior: SnackBarBehavior.floating,
+          showCloseIcon: true,
+          dismissDirection: DismissDirection.horizontal,
+        ),
       ),
       home: const MainHomeScreen(),
     );

@@ -6,6 +6,7 @@ import '../ffi/musicmeta_bridge.dart';
 import '../models/bulk_match_item.dart';
 import '../services/audio_preview_player.dart';
 import '../services/ignored_files_store.dart';
+import '../widgets/app_snack_bar.dart';
 import '../widgets/audio_preview_bar.dart';
 
 class BulkMatchScreen extends StatefulWidget {
@@ -361,17 +362,14 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
       item.ignored = willIgnore;
     });
     if (willIgnore) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text('Ignored "${item.relpath}"'),
-            action: SnackBarAction(
-              label: 'Undo',
-              onPressed: () => _toggleIgnore(item),
-            ),
-          ),
-        );
+      showAppSnackBar(
+        context,
+        'Ignored "${item.relpath}"',
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () => _toggleIgnore(item),
+        ),
+      );
     }
   }
 
@@ -390,21 +388,16 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
       _selectedPaths.clear();
       _isSelectionMode = false;
     });
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            ignore
-                ? 'Ignored ${targets.length} file(s)'
-                : 'Un-ignored ${targets.length} file(s)',
-          ),
-          action: SnackBarAction(
-            label: 'Undo',
-            onPressed: () => _ignoreItemsBatch(targets, !ignore),
-          ),
-        ),
-      );
+    showAppSnackBar(
+      context,
+      ignore
+          ? 'Ignored ${targets.length} file(s)'
+          : 'Un-ignored ${targets.length} file(s)',
+      action: SnackBarAction(
+        label: 'Undo',
+        onPressed: () => _ignoreItemsBatch(targets, !ignore),
+      ),
+    );
   }
 
   Future<void> _repairItem(BulkMatchItem item, StateSetter setSheetState) async {
@@ -412,9 +405,7 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
     final ok = await _bridge.repairFileAsync(item.path);
     if (!mounted) return;
     if (!ok) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Failed to repair file.')),
-      );
+      showAppSnackBar(context, 'Failed to repair file.');
       return;
     }
     final res = await MusicMetaBridge.processFileShared(
@@ -770,9 +761,7 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
       if (coverWarnCount > 0) '$coverWarnCount missing cover art',
       if (_cancelApplyRequested) 'stopped early',
     ];
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(parts.join(', '))));
+    showAppSnackBar(context, parts.join(', '));
 
     if (altCoverItems.isNotEmpty && !_cancelApplyRequested && mounted) {
       await _promptAlternateCoverChoices(altCoverItems);
@@ -857,13 +846,10 @@ class _BulkMatchScreenState extends State<BulkMatchScreen> {
       });
       await _runApplyBatch(altCoverItems, checkAlternateCovers: false);
     } else {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text('Tap any file to pick another choice, then press Apply again.'),
-          ),
-        );
+      showAppSnackBar(
+        context,
+        'Tap any file to pick another choice, then press Apply again.',
+      );
     }
   }
 

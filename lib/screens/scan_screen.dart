@@ -10,6 +10,7 @@ import '../services/audio_preview_player.dart';
 import '../services/cache_store.dart';
 import '../services/ignored_files_store.dart';
 import '../services/scan_cache_store.dart';
+import '../widgets/app_snack_bar.dart';
 import '../widgets/audio_preview_bar.dart';
 import 'bulk_match_screen.dart';
 import 'file_detail_screen.dart';
@@ -193,17 +194,14 @@ class ScanScreenState extends State<ScanScreen> {
     final summary = targetPaths.length == 1
         ? 'Ignored "${label ?? targetPaths.first.split(RegExp(r'[/\\]')).last}"'
         : 'Ignored ${targetPaths.length} file(s)';
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(summary),
-          action: SnackBarAction(
-            label: 'Undo',
-            onPressed: () => _unignoreFiles(targetPaths),
-          ),
-        ),
-      );
+    showAppSnackBar(
+      context,
+      summary,
+      action: SnackBarAction(
+        label: 'Undo',
+        onPressed: () => _unignoreFiles(targetPaths),
+      ),
+    );
   }
 
   Future<void> _unignoreFile(String path) => _unignoreFiles([path]);
@@ -437,13 +435,10 @@ class ScanScreenState extends State<ScanScreen> {
         _statusMessage =
             'Storage permission was not granted. Please allow All Files Access to scan your music folder.';
       });
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text('Storage access is required to read and tag local audio files.'),
-          ),
-        );
+      showAppSnackBar(
+        context,
+        'Storage access is required to read and tag local audio files.',
+      );
     }
     return granted;
   }
@@ -465,9 +460,7 @@ class ScanScreenState extends State<ScanScreen> {
           setState(() {
             _statusMessage = msg;
           });
-          ScaffoldMessenger.of(context)
-            ..hideCurrentSnackBar()
-            ..showSnackBar(const SnackBar(content: Text(msg)));
+          showAppSnackBar(context, msg);
           return;
         }
       } on PlatformException catch (e) {
@@ -476,9 +469,7 @@ class ScanScreenState extends State<ScanScreen> {
         setState(() {
           _statusMessage = msg;
         });
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(SnackBar(content: Text(msg)));
+        showAppSnackBar(context, msg);
         return;
       }
     } else {

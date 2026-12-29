@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../ffi/musicmeta_bridge.dart';
 import '../services/audio_preview_player.dart';
 import '../services/ignored_files_store.dart';
+import '../widgets/app_snack_bar.dart';
 import '../widgets/audio_preview_bar.dart';
 
 class FileDetailScreen extends StatefulWidget {
@@ -146,9 +147,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
             : (coverErr != null && coverErr.isNotEmpty)
                 ? 'Tags applied, but cover art failed: $coverErr'
                 : 'Tags and cover art applied successfully!';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(msg)),
-        );
+        showAppSnackBar(context, msg);
         Navigator.pop(context, true);
       } else {
         setState(() {
@@ -170,9 +169,7 @@ class _FileDetailScreenState extends State<FileDetailScreen> {
     await IgnoredFilesStore.add(widget.filePath);
     if (!mounted) return;
     final filename = widget.filePath.split(RegExp(r'[/\\]')).last;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text('Ignored "$filename"')));
+    showAppSnackBar(context, 'Ignored "$filename"');
     Navigator.pop(context, false);
   }
 

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/cache_store.dart';
+import '../widgets/app_snack_bar.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -88,11 +89,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!mounted) return;
     setState(() => _isDeletingCache = false);
 
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(content: Text(deleted ? 'Cache deleted.' : 'Cache was already empty.')),
-      );
+    showAppSnackBar(
+      context,
+      deleted ? 'Cache deleted.' : 'Cache was already empty.',
+    );
   }
 
   @override
